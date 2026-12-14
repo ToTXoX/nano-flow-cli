@@ -1,1 +1,2 @@
-# nano-flow-cli
+# google-flow-mcp
+google-flow-mcp
