@@ -1,0 +1,9 @@
+node_modules/
+output/
+dist/
+flow.exe
+flow-browser.zip
+cli/flow
+cli/flow.exe
+*.log
+.env

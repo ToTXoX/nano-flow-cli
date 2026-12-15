@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 332 136" width="332" height="136" fill="none">
+  <defs>
+    <linearGradient id="sky" x1=".45" x2=".65" y2="1">
+      <stop stop-color="#102c43"/><stop offset=".39" stop-color="#2b6578"/><stop offset=".64" stop-color="#7eccc0"/>
+    </linearGradient>
+    <radialGradient id="glow"><stop stop-color="#fdf4bc" stop-opacity=".68"/><stop offset="1" stop-color="#b2edcb" stop-opacity="0"/></radialGradient>
+    <linearGradient id="moon" x2="0" y2="1"><stop stop-color="#fff9d9"/><stop offset="1" stop-color="#aaf6da"/></linearGradient>
+    <linearGradient id="sea" x2=".15" y2="1"><stop stop-color="#3d9c9e"/><stop offset=".35" stop-color="#206073"/><stop offset="1" stop-color="#102a43"/></linearGradient>
+    <linearGradient id="shade"><stop stop-color="#102237"/><stop offset=".3" stop-color="#102439" stop-opacity=".93"/><stop offset=".66" stop-color="#122a3e" stop-opacity="0"/></linearGradient>
+    <linearGradient id="hull" x1=".8" x2=".3" y2="1"><stop stop-color="#ffd28a"/><stop offset=".46" stop-color="#ff8c4b"/><stop offset="1" stop-color="#fd492b"/></linearGradient>
+    <linearGradient id="sail" x2=".4" y2="1"><stop stop-color="#fff4bc"/><stop offset="1" stop-color="#ff9252"/></linearGradient>
+    <linearGradient id="shadow" x2=".15" y2="1"><stop stop-color="#ff914a" stop-opacity=".72"/><stop offset="1" stop-color="#f9684b" stop-opacity="0"/></linearGradient>
+    <path id="star" d="M0 -5Q.6 -.6 4 0Q.6 .6 0 5Q-.6 .6 -4 0Q-.6 -.6 0 -5" fill="#d2ffed"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H332V90H0Z"/>
+  <circle fill="url(#glow)" cx="253" cy="58" r="92"/>
+  <circle cx="253" cy="58" r="39" fill="url(#moon)"/>
+  <g stroke="#fff8cf" opacity=".25">
+    <circle cx="253" cy="58" r="44"/><circle cx="253" cy="58" r="53" stroke-dasharray="1 5"/>
+  </g>
+  <path fill="#c7f7de" opacity=".38" d="M174 47h40l8-2h16l4 2h9l-20 1h-53ZM260 34h19l6-2h11l6 2h21l-11 1h-47Z"/>
+  <path fill="#539495" d="M70 88L141 48 167 65 183 57 201 66 211 60 247 78 265 63 289 53 301 59 326 42 336 45V89Z"/>
+  <path fill="#306678" d="M48 88L113 70 140 57 170 73 191 66 218 79 239 86 276 73 310 57 332 64V89Z"/>
+  <path fill="#194056" d="M100 88L135 76 159 66 170 70 186 79 210 86 245 88 280 79 312 71 332 59V90Z"/>
+  <path fill="#102e42" d="M267 89L295 80 314 77 332 67V90ZM106 84L158 77 194 89H95Z"/>
+  <path fill="url(#sea)" d="M0 87H332V136H0Z"/>
+  <path fill="#a4f1d9" opacity=".62" d="M136 87H332L300 88H227L208 89ZM300 91H332L310 92ZM171 93H220L186 94ZM256 95H303L283 96Z"/>
+  <path fill="#0d2d43" opacity=".76" d="M140 110L199 107 276 104 300 105 287 107 244 109 218 114 185 115 209 111ZM286 120L327 118 332 121ZM102 98L172 97 197 99 145 101Z"/>
+  <path fill="url(#shadow)" d="M215 111L267 105 274 107 262 109 269 111 247 113 272 114 280 115 263 116 234 119 269 119 291 123 277 124 204 133 214 126 201 124 226 120 213 119 224 117 202 116 225 113Z"/>
+  <path fill="url(#shade)" d="M0 0H332V136H0Z"/>
+  <g stroke-linecap="round">
+    <path stroke="#7edfd2" opacity=".57" d="M156 103h19m-10 4h20m112 4h19m-15 3h6m-97 2h12m-67 7h30m2-5h9m90 10h23m-60-9h12m-57 9h11m-96-30h17m163-2h6"/>
+    <path stroke="#ffcc93" d="M219 112l31-3m-20 6 16-1m-23 6h7m38-10h8"/>
+  </g>
+  <g>
+    <path fill="#c33924" d="M173 65L230 72 296 54 239 96Z"/>
+    <path fill="#f9693b" d="M173 65L233 81 296 54 230 75Z"/>
+    <path fill="url(#sail)" d="M196 83L229 43 264 77 234 98Z"/>
+    <path fill="#ff6b36" d="M229 43L264 77 234 98Z"/>
+    <path fill="#ffd07e" d="M229 43L232 93 235 88Z"/>
+    <path fill="url(#hull)" d="M173 65L234 89 296 54 266 105 215 111Z"/>
+    <path fill="url(#sail)" d="M173 65L234 89 215 111Z"/>
+    <path fill="#b92d1c" opacity=".67" d="M215 111L234 89 296 54 237 93Z"/>
+    <path fill="#ffefba" d="M173 65L234 88 296 54 234 90Z"/>
+    <path fill="#ffb362" d="M215 111L266 105 296 54 265 104Z"/>
+  </g>
+  <g fill="#d4ffff" opacity=".85">
+    <circle cx="112" cy="16" r=".8"/><circle cx="162" cy="11" r="1"/><circle cx="301" cy="19" r=".7"/>
+    <circle cx="207" cy="19" r=".8"/><circle cx="176" cy="39" r=".9"/><circle cx="143" cy="37" r=".65"/>
+    <circle cx="133" cy="61" r="1"/><circle cx="189" cy="25" r=".6"/><circle cx="319" cy="28" r="1"/>
+  </g>
+  <use href="#star" x="156" y="49"/><use href="#star" x="191" y="17"/><use href="#star" x="304" y="45"/>
+  <use href="#star" transform="translate(125 28) scale(.6)"/><use href="#star" transform="translate(280 15) scale(.65)"/>
+  <use href="#star" transform="translate(181 101) scale(.6)"/><use href="#star" transform="translate(295 115) scale(.75)"/>
+</svg>

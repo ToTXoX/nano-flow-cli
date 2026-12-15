@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="sky" x2="0.4" y2="1"><stop stop-color="#19435a"/><stop offset="1" stop-color="#081421"/></linearGradient>
+    <linearGradient id="fold" x2="0.2" y2="1"><stop stop-color="#fff3ba"/><stop offset="1" stop-color="#ff875a"/></linearGradient>
+    <linearGradient id="paper" x1="1" x2="0.15" y2="0.8"><stop stop-color="#ffc164"/><stop offset=".45" stop-color="#ff7545"/><stop offset="1" stop-color="#ff4524"/></linearGradient>
+  </defs>
+  <rect width="126" height="126" x="1" y="1" rx="30" fill="url(#sky)" stroke="#518790" stroke-opacity=".55" stroke-width="2"/>
+  <path d="M32 12Q34 27 47 28Q34 30 32 43Q30 30 17 28Q30 27 32 12" fill="#7ffce6"/>
+  <path d="M10 56L118 38 65 95Z" fill="#cb3921"/>
+  <path d="M34 72L61 23 89 63 64 84Z" fill="url(#fold)"/>
+  <path d="M61 23L89 63 64 84Z" fill="#ff7b40"/>
+  <path d="M10 56L64 76 118 38 91 98 49 106Z" fill="url(#paper)"/>
+  <path d="M10 56L64 76 49 106Z" fill="url(#fold)"/>
+  <path d="M49 106L64 76 118 38 66 81Z" fill="#e3471f"/>
+  <path d="M118 38L64 76 10 56 64 79Z" fill="#fff1c3"/>
+</svg>

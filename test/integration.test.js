@@ -1,0 +1,306 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
+import vm from 'node:vm'
+import { createHash } from 'node:crypto'
+import { JSDOM } from 'jsdom'
+
+const source = name => readFile(new URL('../extension/' + name, import.meta.url), 'utf8')
+const prompt = '红色纸船'
+const key = 'u/1/project/demo'
+const url = 'https://flow.google.com/' + key
+
+test('native origin matches the public key and all installed scripts exist', async () => {
+  const m = JSON.parse(await source('manifest.json'))
+  const id = createHash('sha256').update(Buffer.from(m.key, 'base64')).digest('hex')
+    .slice(0, 32).replace(/./g, digit => String.fromCharCode(97 + parseInt(digit, 16)))
+  assert.ok((await source('../cli/host.go')).includes('chrome-extension://' + id + '/'))
+  for (const file of [m.background.service_worker, ...m.content_scripts[0].js]) await source(file)
+})
+
+function event() {
+  const fns = []
+  return {
+    addListener: fn => fns.push(fn),
+    emit: (...args) => Promise.all(fns.map(fn => fn(...args)))
+  }
+}
+function port() {
+  return {
+    onDisconnect: event(), onMessage: event(), messages: [],
+    postMessage(msg) { this.messages.push(msg) },
+    disconnect() { this.closed = true; this.onDisconnect.emit() }
+  }
+}
+async function loadBackground(chrome) {
+  const sender = { id: 'test', url: 'chrome-extension://test/popup.html' }
+  Object.assign(chrome.runtime, { id: sender.id, onMessage: event(), getURL: () => sender.url })
+  let active
+  chrome.tabs.query = async () => [active]
+  chrome.tabs.sendMessage ||= async () => ({ project: 'Google Flow - test' })
+  vm.runInNewContext(await source('background.js'), { chrome, setTimeout })
+  return async (tab, action = 'connect', from = sender) => {
+    active = tab
+    let response
+    const done = new Promise(resolve => { response = resolve })
+    const [pending] = await chrome.runtime.onMessage.emit({ type: 'panel', action, tabId: tab.id, key }, from, response)
+    return pending ? done : null
+  }
+}
+
+test('only the bound tab is used, with an explicit off switch', async () => {
+  const host = port(), page = port()
+  let badge, tab
+  const chrome = {
+    runtime: { connectNative: () => host },
+    action: { setBadgeText: v => { badge = v.text }, setBadgeBackgroundColor() {}, setTitle() {} },
+    tabs: { onRemoved: event(), onUpdated: event(), connect: (id, options) => { tab = id; assert.equal(options.name, key); return page } }
+  }
+  const panel = await loadBackground(chrome)
+  assert.equal(await panel({ id: 8, url }, 'connect', { id: 'test', url }), null)
+  assert.equal((await panel({ id: 8, url }, 'read')).connected, false)
+  await panel({ id: 5, url: 'https://example.org' })
+  assert.equal(tab, undefined)
+  await panel({ id: 8, url })
+  assert.equal(tab, 8)
+  await host.onMessage.emit({ ready: true })
+  await page.onMessage.emit({ ready: true })
+  assert.equal(badge, 'ON')
+  await host.onMessage.emit({ id: 1, method: 'status' })
+  assert.equal(page.messages[0].method, 'status')
+  await chrome.tabs.onUpdated.emit(9, { url: 'https://example.org' })
+  assert.equal(badge, 'ON')
+  assert.equal((await panel({ id: 8, url }, 'read')).ready, true)
+  await panel({ id: 8, url }, 'disconnect')
+  assert.ok(host.closed && page.closed)
+  assert.equal(badge, '')
+})
+
+async function fixture(t) {
+  const dom = new JSDOM(`
+    <flow-rich-text-editor><div class="ProseMirror" role="textbox" contenteditable="true" tabindex="0"></div></flow-rich-text-editor>
+    <flow-agent-mode-switch><button aria-pressed="false"></button></flow-agent-mode-switch>
+    <button class="generate-icon-button" type="submit" disabled>开始生成</button>
+    <button class="settings-trigger-button">Nano Banana 3 crop_16_9 x2</button>
+    <div class="cdk-overlay-container"></div>`, { url, runScripts: 'outside-only' })
+  const w = dom.window, doc = w.document, field = doc.querySelector('.ProseMirror')
+  const submit = doc.querySelector('button[type=submit]')
+  w.HTMLElement.prototype.getClientRects = () => [{}]
+  t.after(() => w.close())
+  const state = { doc, field, submits: 0, captured: [] }
+  function tile(id, label) {
+    const tile = doc.createElement('flow-grid-tile-container')
+    tile.setAttribute('aria-label', label)
+    tile.innerHTML = '<flow-image-tile><img data-media-id="' + id + '" src="/asb/' + id + '"></flow-image-tile>'
+    const img = tile.querySelector('img')
+    Object.defineProperties(img, { naturalWidth: { value: 1344 }, naturalHeight: { value: 756 }, complete: { value: true } })
+    doc.body.append(tile)
+  }
+  tile('old', prompt)
+  w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage: img => state.captured.push(img.dataset.mediaId) })
+  w.HTMLCanvasElement.prototype.toBlob = cb => cb(new w.Blob(['sample']))
+  doc.execCommand = (_, __, text) => {
+    field.textContent = text
+    submit.disabled = false
+    return true
+  }
+  w.DataTransfer = class { setData() {} }
+  w.ClipboardEvent = w.Event
+  doc.elementFromPoint = () => submit
+  submit.getBoundingClientRect = () => ({ x: 100, y: 120, width: 20, height: 30 })
+  submit.onclick = () => {
+    state.submits++
+    const label = field.textContent
+    field.textContent = ''
+    submit.disabled = true
+    tile('wrong', '其他')
+    tile('one', label)
+    tile('two', label)
+  }
+  const connection = port()
+  connection.sender = { id: 'test' }
+  connection.name = key
+  w.chrome = { runtime: { id: 'test', getManifest: () => ({version:'test'}), onConnect: event(), onMessage: event() } }
+  w.eval(await source('flow.js'))
+  await w.chrome.runtime.onConnect.emit(connection)
+  const host = port(), page = port()
+  state.calls = []
+  state.tabUrl = url
+  const chrome = {
+    runtime: { connectNative: () => host },
+    action: { setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} },
+    tabs: {
+      onRemoved: event(), onUpdated: event(), connect: () => page,
+      get: async () => ({ url: state.tabUrl }),
+      async sendMessage(tab, msg, opts) {
+        assert.equal(tab, 8)
+        assert.equal(opts.frameId, 0)
+        if (msg.method === 'inspect') return {}
+        let point
+        await w.chrome.runtime.onMessage.emit(msg, { id: 'test' }, value => { point = value })
+        return point
+      }
+    },
+    debugger: {
+      async attach(target) {
+        assert.equal(target.tabId, 8)
+        state.calls.push('attach')
+        state.onAttach?.()
+      },
+      async sendCommand(target, cmd, data) {
+        assert.equal(target.tabId, 8)
+        assert.equal(cmd, 'Input.dispatchMouseEvent')
+        assert.deepEqual([data.x, data.y], [110, 135])
+        state.calls.push(data.type)
+        if (state.fail) throw new Error('input failed')
+        if (data.type === 'mouseReleased') submit.click()
+      },
+      async detach() { state.calls.push('detach') }
+    }
+  }
+  const panel = await loadBackground(chrome)
+  await panel({ id: 8, url })
+  await page.onMessage.emit({ ready: true })
+  await host.onMessage.emit({ ready: true })
+  page.postMessage = msg => connection.onMessage.emit(msg)
+  connection.postMessage = msg => {
+    page.onMessage.emit(msg)
+    if (msg.submit) page.onMessage.emit(msg) // replay must never trigger a second click
+  }
+  state.call = async (method = 'generate') => {
+    await host.onMessage.emit({ id: 'test', method, prompt })
+    return host.messages.at(-1)
+  }
+  state.port = connection
+  return state
+}
+
+test('respects count and filters old and unrelated tiles', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.call('status')).status.count, 2)
+  assert.equal((await f.call()).done, true)
+  assert.deepEqual(f.captured, ['one','two'])
+  assert.equal(f.submits, 1)
+  assert.deepEqual(f.calls, ['attach', 'mousePressed', 'mouseReleased', 'detach'])
+})
+
+test('draft and agent mode are left untouched', async t => {
+  const f = await fixture(t)
+  f.field.textContent = 'draft'
+  assert.match((await f.call()).error, /草稿/)
+  assert.equal(f.field.textContent, 'draft')
+  f.doc.querySelector('[aria-pressed]').setAttribute('aria-pressed','true')
+  assert.match((await f.call()).error, /智能体/)
+  assert.equal(f.submits, 0)
+})
+
+test('disconnect prevents submission and simultaneous requests are refused', async t => {
+  const f = await fixture(t)
+  const first = f.call()
+  await delay(10)
+  assert.match((await f.call()).error, /执行中/)
+  f.port.disconnect()
+  await first
+  assert.equal(f.submits, 0)
+})
+
+test('changing the count before submission cancels the request', async t => {
+  const f = await fixture(t)
+  const result = f.call()
+  await delay(50)
+  f.doc.querySelector('.settings-trigger-button').textContent = 'Nano Banana 3 x4'
+  assert.match((await result).error, /设置已变化/)
+  assert.equal(f.submits, 0)
+})
+
+test('changing project during editing stops submission', async t => {
+  const f = await fixture(t)
+  const result = f.call()
+  await delay(50)
+  f.doc.defaultView.history.pushState({}, '', '/project/another')
+  assert.match((await result).error, /项目已变更/)
+  assert.equal(f.submits, 0)
+})
+
+test('failed input detaches and never retries', async t => {
+  const f = await fixture(t)
+  f.fail = true
+  assert.match((await f.call()).error, /input failed/)
+  assert.deepEqual(f.calls, ['attach','mousePressed','detach'])
+  assert.equal(f.submits, 0)
+})
+
+test('project changed during attach prevents dispatch', async t => {
+  const f = await fixture(t)
+  f.onAttach = () => { f.tabUrl = 'https://example.org/' }
+  assert.match((await f.call()).error, /项目已变化/)
+  assert.deepEqual(f.calls, ['attach','detach'])
+})
+
+test('new draft after attach prevents dispatch', async t => {
+  const f = await fixture(t)
+  f.onAttach = () => { f.field.textContent = 'different' }
+  assert.match((await f.call()).error, /提示词/)
+  assert.deepEqual(f.calls, ['attach','detach'])
+})
+
+test('obscured generate button is never clicked', async t => {
+  const f = await fixture(t)
+  f.doc.elementFromPoint = () => f.doc.body
+  assert.match((await f.call()).error, /遮挡/)
+  assert.equal(f.submits, 0)
+})
+
+test('popup follows live project data and only changes connection on demand', async t => {
+  const dom = new JSDOM(await source('popup.html'), { runScripts: 'outside-only' })
+  const w = dom.window
+  t.after(() => w.close())
+  const el = id => w.document.getElementById(id)
+  const requests = []
+  let data = { key, tabId: 8, info: { project: 'Google Flow - 林间', settings: '🍌 Nano Banana 3 crop_16_9 x1', count: 1, editor: true, submit: true, directMode: true } }
+  w.chrome = { runtime: {
+    getManifest: () => ({version: 'test'}),
+    sendMessage: async msg => {
+      requests.push(msg)
+      if (msg.action === 'connect') data.connected = data.ready = true
+      if (msg.action === 'disconnect') data.connected = data.ready = false
+      return data
+    }
+  } }
+  w.eval(await source('popup.js'))
+  await delay(5)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].action, 'read')
+  assert.equal(el('state').textContent, '未连接')
+  assert.equal(el('model').textContent, 'Nano Banana 3')
+  assert.equal(el('project').textContent, '林间')
+  assert.equal(el('output').textContent, '16:9   ·   1 张')
+  el('toggle').click()
+  await delay(5)
+  assert.equal(requests.at(-1).tabId, 8)
+  assert.equal(el('toggle').getAttribute('aria-checked'), 'true')
+  assert.equal(el('state').textContent, '已连接')
+  data.busy = true
+  await w.update()
+  assert.equal(el('state').textContent, '生成中')
+  data.busy = false
+  el('toggle').click()
+  await delay(5)
+  assert.equal(el('state').textContent, '未连接')
+  data = {}
+  await w.update()
+  assert.ok(el('toggle').disabled && el('details').hidden)
+  assert.match(el('notice').textContent, /打开 Google Flow/)
+})
+
+test('all toolbar icons are PNGs at the declared sizes', async () => {
+  const m = JSON.parse(await source('manifest.json'))
+  assert.deepEqual(m.action.default_icon, m.icons)
+  for (const [size, file] of Object.entries(m.icons)) {
+    const data = await readFile(new URL('../extension/' + file, import.meta.url))
+    assert.equal(data.toString('ascii', 1, 4), 'PNG')
+    assert.equal(data.readUInt32BE(16), +size)
+    assert.equal(data.readUInt32BE(20), +size)
+  }
+})
