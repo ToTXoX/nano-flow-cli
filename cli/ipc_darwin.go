@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"os"
@@ -9,14 +10,16 @@ import (
 	"time"
 )
 
-func socketPath() (string, error) {
+func socketPath(create bool) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
 	dir := filepath.Join(home, ".flow-cli")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	if create {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -29,7 +32,7 @@ func socketPath() (string, error) {
 }
 
 func listenIPC() (net.Listener, error) {
-	path, err := socketPath()
+	path, err := socketPath(true)
 	if err != nil {
 		return nil, err
 	}
@@ -55,19 +58,91 @@ func listenIPC() (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 func dialIPC() (net.Conn, error) {
-	path, err := socketPath()
+	path, err := socketPath(false)
 	if err != nil {
 		return nil, err
 	}
 	return net.DialTimeout("unix", path, 2*time.Second)
 }
-func register(manifest []byte) error {
+func installRoot() (string, error) {
 	root, err := os.UserConfigDir()
+	if err != nil || !filepath.IsAbs(root) {
+		return "", errors.New("未找到 Application Support 目录")
+	}
+	return filepath.Join(root, "NanoFlow"), nil
+}
+func addUserPath(dir string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "manual", err
+	}
+	var name string
+	switch filepath.Base(os.Getenv("SHELL")) {
+	case "zsh":
+		name = ".zprofile"
+	case "bash":
+		name = ".bash_profile"
+		for _, candidate := range []string{".bash_profile", ".bash_login", ".profile"} {
+			if _, err := os.Lstat(filepath.Join(home, candidate)); err == nil {
+				name = candidate
+				break
+			}
+		}
+	default:
+		return "manual", errors.New("请使用绝对路径，当前 shell 需手动配置 PATH")
+	}
+	path := filepath.Join(home, name)
+	if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
+		return "manual", errors.New("未修改特殊 shell 配置文件")
+	}
+	line := `export PATH="$PATH:$HOME/Library/Application Support/NanoFlow/bin"`
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "manual", err
+	}
+	for _, v := range bytes.Split(data, []byte("\n")) {
+		if string(v) == line {
+			return "present", nil
+		}
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
+	if err != nil {
+		return "manual", err
+	}
+	_, err = f.WriteString("\n# Nano Flow\n" + line + "\n")
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		return "manual", errors.Join(err, closeErr)
+	}
+	return "added", nil
+}
+func manifestPaths() (map[string]string, error) {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	for name, dir := range map[string]string{"chrome": "Google/Chrome", "edge": "Microsoft Edge"} {
+		files[name] = filepath.Join(root, dir, "NativeMessagingHosts", hostName+".json")
+	}
+	return files, nil
+}
+func registeredHosts() map[string]string {
+	files, _ := manifestPaths()
+	found := map[string]string{}
+	for name, file := range files {
+		if host := readHost(file); host != "" {
+			found[name] = host
+		}
+	}
+	return found
+}
+func register(manifest []byte) error {
+	files, err := manifestPaths()
 	if err != nil {
 		return err
 	}
-	for _, browser := range []string{"Google/Chrome", "Microsoft Edge"} {
-		file := filepath.Join(root, browser, "NativeMessagingHosts", hostName+".json")
+	for _, file := range files {
 		if err := writeManifest(file, manifest); err != nil {
 			return err
 		}

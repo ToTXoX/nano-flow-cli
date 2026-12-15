@@ -1,0 +1,100 @@
+name: Build Nano Flow
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: stable
+          cache-dependency-path: cli/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Check release version
+        id: version
+        run: |
+          tag="v$(node -p 'require("./extension/manifest.json").version')"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Expected tag $tag, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Test extension
+        run: |
+          npm ci --ignore-scripts
+          npm test
+      - name: Cross-compile and package all targets
+        run: |
+          python3 scripts/package.py
+          cd "dist/${{ steps.version.outputs.tag }}"
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nano-flow-packages
+          path: dist/${{ steps.version.outputs.tag }}/
+          if-no-files-found: error
+          compression-level: 0
+
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: stable
+          cache-dependency-path: cli/go.sum
+      - run: go vet ./...
+        working-directory: cli
+      - run: go test -count=1 ./...
+        working-directory: cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nano-flow-packages
+          path: packages
+      - name: Verify archive and run packaged CLI offline
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/verify_package.py packages
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nano-flow-packages
+          path: packages
+      - name: Attach verified packages to a draft release
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes --title "Nano Flow $GITHUB_REF_NAME" \
+            nano-flow-*.zip nano-flow-*.tar.gz release.json SHA256SUMS

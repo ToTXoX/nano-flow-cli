@@ -1,0 +1,150 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+)
+
+const version = "0.7.0"
+const usage = `Nano Flow · local Google Flow image generation
+
+  flow setup --json           Install this bundle for the current user
+  flow doctor --json          Check ready, code and action before generation
+  flow capabilities --json    Discover commands, formats and API offline
+  flow status                 Read the connected project's settings
+  flow generate "prompt" [-o result.png]
+  flow api [--port 8765]      Start the optional local API in the foreground
+  flow install                Register the current executable in place (legacy)
+  flow --version
+
+Load the extensionPath returned by setup in Edge or Chrome. Open your
+project at https://flow.google.com/ and enable the orange boat switch.
+Generation uses the current page settings including count and may cost
+credits. Check the project before retrying an interrupted request.`
+
+type commandError struct {
+	code, action, submission, message string
+	paths                             []string
+}
+
+func (e *commandError) Error() string { return e.message }
+
+func failure(command string, err error) map[string]any {
+	var e *commandError
+	if !errors.As(err, &e) {
+		e = &commandError{"INVALID_ARGUMENT", "CHECK_ARGUMENTS", "none", err.Error(), nil}
+		switch command {
+		case "setup", "install":
+			e.code, e.action = "INSTALL_FAILED", "CHECK_INSTALLATION"
+		case "status":
+			e.code, e.action = "STATUS_FAILED", "RUN_DOCTOR"
+		}
+	}
+	out := map[string]any{"schemaVersion": 1, "success": false, "error": e.message, "code": e.code,
+		"action": e.action, "submission": e.submission, "retryable": false}
+	if len(e.paths) > 0 {
+		out["paths"] = e.paths
+	}
+	return out
+}
+
+func capabilities() map[string]any {
+	names := []string{}
+	for _, m := range imageModels {
+		names = append(names, m.Name)
+	}
+	return map[string]any{
+		"version": version, "os": runtime.GOOS, "arch": runtime.GOARCH,
+		"commands":  []string{"setup", "doctor", "capabilities", "status", "generate", "api", "install"},
+		"extension": map[string]any{"id": strings.Split(origin, "/")[2], "compatibleVersions": []string{"0.6.x", "0.7.x"}, "transport": "nativeMessaging"},
+		"generate": map[string]any{"usage": `flow generate "prompt" [-o file.png]`, "flags": []string{"-o", "--output"},
+			"format": "png", "countFromPage": true, "maxCount": 4, "maxPromptLength": 10000, "autoRetry": false},
+		"api": map[string]any{"foreground": true, "defaultURL": "http://127.0.0.1:8765", "versions": []string{"v1", "v1beta"},
+			"methods": []string{"generateContent", "interactions", "models.list", "models.get"}, "modelAliases": names, "modelFromPage": true, "count": 1},
+	}
+}
+
+// A host is usable only if the manifest still points to a real program and
+// permits this extension alone. Never launch a program found in a manifest.
+func readHost(file string) string {
+	var m struct {
+		Name, Path, Type string
+		Origins          []string `json:"allowed_origins"`
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(data, &m) != nil || m.Name != hostName || m.Type != "stdio" ||
+		len(m.Origins) != 1 || m.Origins[0] != origin || !filepath.IsAbs(m.Path) {
+		return ""
+	}
+	if !isProgram(m.Path) {
+		return ""
+	}
+	return m.Path
+}
+
+func isProgram(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0111 != 0)
+}
+
+var compatible = regexp.MustCompile(`^0\.[67]\.[0-9]+$`)
+
+func probeStatus() (map[string]any, error) { return cli([]string{"status"}) }
+
+func doctor(status map[string]any, err error) map[string]any {
+	root, _ := installRoot()
+	hosts := registeredHosts()
+	out := diagnose(hosts, status, err)
+	if root != "" && managed(root) {
+		for k, v := range locations(root) {
+			out[k] = v
+		}
+		out["installed"] = isProgram(stableExe(root))
+	}
+	return out
+}
+
+func diagnose(hosts map[string]string, status map[string]any, err error) map[string]any {
+	connected := status["connected"] == true
+	registered := len(hosts) > 0
+	out := map[string]any{"version": version, "installed": registered, "hostRegistered": registered, "hosts": hosts,
+		"connected": connected, "extensionDetected": nil, "ready": false}
+	if connected {
+		out["extensionDetected"] = true
+		out["extensionVersion"] = status["version"]
+		for _, k := range []string{"project", "settings", "count", "busy", "draft", "autoSubmit", "directMode", "editor", "submit"} {
+			out[k] = status[k]
+		}
+	}
+	v, _ := status["version"].(string)
+	count, _ := status["count"].(float64)
+	settings, _ := status["settings"].(string)
+	var ce *commandError
+	set := func(code, action, message string) {
+		out["code"], out["action"], out["message"] = code, action, message
+	}
+	switch {
+	case errors.As(err, &ce) && ce.code == "BUSY" || status["busy"] == true:
+		set("BUSY", "WAIT", busyMessage)
+	case !registered:
+		set("HOST_NOT_REGISTERED", "RUN_SETUP", "请从完整安装包运行 flow setup --json，注册本机宿主。")
+	case !connected:
+		set("FLOW_NOT_CONNECTED", "OPEN_PROJECT_AND_ENABLE", "请确认已加载扩展，在目标 Flow 项目点击橙色纸船并打开连接开关。")
+	case !compatible.MatchString(v) || status["autoSubmit"] != true:
+		set("VERSION_MISMATCH", "UPDATE_EXTENSION", "请加载 0.6.x 或 0.7.x 版扩展，刷新项目并重新连接。")
+	case status["draft"] == true:
+		set("DRAFT_PRESENT", "RESOLVE_DRAFT", "提示框中有草稿或参考素材，请先处理。")
+	case status["directMode"] != true || status["editor"] != true || status["submit"] != true || status["draft"] != false ||
+		strings.TrimSpace(settings) == "" || count < 1 || count > 4 || float64(int(count)) != count:
+		set("SETTINGS_UNAVAILABLE", "CHECK_SETTINGS", "请进入所有媒体，收起侧栏、关闭智能体，核对图片模式和张数。")
+	default:
+		out["ready"] = true
+		set("READY", "NONE", "已连接，请按当前网页设置核对项目和张数。")
+	}
+	return out
+}

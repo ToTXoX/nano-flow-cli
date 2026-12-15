@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nano Flow"
+  short_description: "Generate PNGs with a local Google Flow project"
+  default_prompt: "Use $nano-flow to check my Google Flow connection without generating images."

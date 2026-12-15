@@ -168,8 +168,8 @@ async function fixture(t) {
     page.onMessage.emit(msg)
     if (msg.submit) page.onMessage.emit(msg) // replay must never trigger a second click
   }
-  state.call = async (method = 'generate') => {
-    await host.onMessage.emit({ id: 'test', method, prompt })
+  state.call = async (method = 'generate', options = {}) => {
+    await host.onMessage.emit({ id: 'test', method, prompt, ...options })
     return host.messages.at(-1)
   }
   state.port = connection
@@ -303,4 +303,13 @@ test('all toolbar icons are PNGs at the declared sizes', async () => {
     assert.equal(data.readUInt32BE(16), +size)
     assert.equal(data.readUInt32BE(20), +size)
   }
+})
+
+test('API setting mismatch rejects the request before filling the editor', async t => {
+  const f = await fixture(t)
+  const reply = await f.call('generate', {expectedSettings: 'Nano Banana 3 crop_16_9 x1'})
+  assert.match(reply.error, /预检/)
+  assert.equal(f.field.textContent, '')
+  assert.equal(f.submits, 0)
+  assert.deepEqual(f.calls, [])
 })

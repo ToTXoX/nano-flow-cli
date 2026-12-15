@@ -1,30 +1,59 @@
-# Flow CLI
+# Nano Flow
 
-通过当前用户已登录的 Chrome 或 Edge 项目生成 PNG。支持 Windows x64、macOS Apple Silicon 和 Intel。运行只需要浏览器扩展和一个可执行文件。无需 MCP、Node.js 或本地网络端口。
+让本机 Agent 用你登录的 Google Flow 项目生图，返回 PNG。Windows x64、macOS Apple Silicon 和 Intel 各有独立包。只需要 Chrome 或 Edge 以及包内的程序和扩展，无需 MCP、Node.js 或常驻 HTTP 服务。
 
-已在 Windows Edge 用 x1 实测自动填写提示词、点击“开始生成”、等待结果和保存 PNG。macOS 两种架构已交叉编译，尚未实机验证。
+## 交给 Agent 安装
 
-## 安装
+把下面这段话发给能在本机执行命令的 Agent。v0.7 开发版尚未发布时，请同时提供本地构建的压缩包。可用版本以 [GitHub Releases](https://github.com/ToTXoX/nano-flow-cli/releases) 为准。
 
-解压到固定目录。以下命令假设当前目录是解压后的目录。
+> 帮我安装 Nano Flow，仓库是 https://github.com/ToTXoX/nano-flow-cli 。按 README 检查已有安装，使用我提供的完整安装包或校验过的匹配发行包。运行 setup 和 doctor，告诉我还需要在浏览器做什么。只检查连接，先不要生图。
 
-- Windows PowerShell 运行 `.\flow.exe install`。
-- macOS 终端运行 `chmod +x ./flow`，然后运行 `./flow install`。Mac 构建尚未签名或公证。
-- 安装命令将当前程序的绝对路径注册到当前用户的 Edge 和 Chrome。移动程序后请重新运行。它不会修改 PATH。可选用 PATH 内的固定位置存放程序，或直接使用绝对路径调用。
-- 在 `edge://extensions` 或 `chrome://extensions` 开启开发人员模式，选择“加载解压缩的扩展”，选中 `extension` 文件夹。更新扩展后重新加载扩展并刷新项目。
+1. **先检查**。优先检查下表中的固定路径，用 `flow --version` 和 `flow capabilities --json` 核对工具身份。已经安装就先运行 `flow doctor --json`。其他同名程序请保留。
+2. **安装一次**。从同一 Release 读取 `release.json`，匹配 `artifacts` 中的 `os` 和 `arch`，下载 `file` 并核对 `sha256`，也可对照 `SHA256SUMS`。找不到匹配版本或校验失败就停止。完整解压，用包内的 `.\flow.exe setup --json` 或 `./flow setup --json`。保留返回的 `executablePath`、`extensionPath` 和 `skillPath`。安装器在当前用户下注册 Chrome、Edge 并尝试添加命令目录。首次安装或 `pathStatus` 为 `conflict`、`manual` 时请直接用 `executablePath`。
+3. **连接项目**。首次使用由用户在 `edge://extensions` 或 `chrome://extensions` 开启开发人员模式，选择“加载解压缩的扩展”，选中 `extensionPath`。登录 [Google Flow](https://flow.google.com/)，进入目标项目，点击橙色纸船，打开连接开关。开启后同一系统账户下的程序都能向这个项目提交生图请求。再次运行 `doctor --json`，读取 `ready`、`project`、`settings` 和 `count`，无需生成测试图。
 
-## 使用
+| 平台 | 发行包匹配值 | 固定命令路径 |
+| --- | --- | --- |
+| Windows x64 | `windows / amd64` | `%LOCALAPPDATA%\NanoFlow\bin\flow.exe` |
+| Mac Apple Silicon | `darwin / arm64` | `~/Library/Application Support/NanoFlow/bin/flow` |
+| Mac Intel | `darwin / amd64` | 同上 |
+
+支持 Skill 的 Agent 可读取 [SKILL.md](skills/nano-flow/SKILL.md)。需要自动发现时，将 `skillPath` 对应的整个 `nano-flow` 文件夹复制到用户指定的 Agent 或项目技能目录。安装器不会改动其他 Agent 的全局配置。
+
+### 自己安装
+
+完整解压，Windows 双击 `Setup.cmd`，Mac 双击 `Setup.command`，然后按上面的第 3 步连接。安装成功后会自动打开固定扩展目录。Mac 构建仅通过交叉编译，尚未签名、公证或实机验证，系统可能阻止直接打开。Windows Edge 已实测自动生成，v0.7 安装和连接检查可独立于生图执行。
+
+首次安装请从固定目录加载扩展。以前从别处加载过的用户请先检查加载位置，切换到新目录后再删除旧副本。重复安装可以修复缺失的文件。更新后在浏览器重载扩展并刷新项目，重新打开连接。旧命令 `flow install` 仍只注册当前程序路径，移动该程序后需重新注册。
+
+### 读懂诊断
+
+`doctor --json` 只读，不会打开网页、修改草稿或试生成。退出码 0 表示检查完成，`ready: true` 表示可以继续核对当前项目和网页设置。`extensionDetected: null` 表示尚未确认扩展状态。
+
+| `code` | 下一步 |
+| --- | --- |
+| `HOST_NOT_REGISTERED` | 用完整包执行 `setup --json` |
+| `FLOW_NOT_CONNECTED` | 核对已加载扩展并在目标项目中开启连接 |
+| `VERSION_MISMATCH` | 加载支持的 0.6.x 或 0.7.x 扩展，刷新并重连 |
+| `DRAFT_PRESENT` | 请用户处理现有草稿，保留已有内容 |
+| `SETTINGS_UNAVAILABLE` | 确认已进入所有媒体并选择图片模式，检查张数 |
+| `BUSY` | 等待任务结束后再检查 |
+| `READY` | 对照用户需求检查模型、比例和张数。仅在用户要求生成时提交 |
+
+## 日常生图
+
+```sh
+flow doctor --json
+flow generate "一只蓝色纸船" -o ./boat.png
+```
+
+生成可能消耗 Flow 额度，默认沿用网页上的模型、比例和张数。用户只要一张时，请先确认网页为 **x1**。当前版本不支持通过命令切换这些设置。
 
 1. 打开 [Google Flow](https://flow.google.com/) 的目标项目，选择“所有媒体”并保持在顶部。收起聊天侧栏，关闭“Flow 智能体”，选择图片模式，清空提示框和参考素材。
 2. 选择模型、比例和张数，检查费用。生成命令沿用页面设置。如果选了 x2，会提交一次请求并等待两张图。
 3. 在项目页点击橙色纸船图标 **Flow CLI**，核对弹窗里的项目、模型和输出规格，再打开连接开关。出现 **已连接** 和 **ON** 后，本机同一系统账户下的程序都能发起生成。浏览器会自动启动一个本机进程。
 4. 点击图标只会打开面板，查看状态不会改变连接。点底部命令可以复制，点「查看项目」可以回到已绑定的标签页。关闭开关、刷新、在已绑定的标签页离开项目或关闭该页都会断开连接。先调用状态命令确认项目和张数。生图时保持该页面打开，不要同时编辑提示词或切换页面。生成可能消耗 Flow 点数。
 5. `flow status` 中的 `autoSubmit: true` 表示当前扩展支持自动提交。`flow generate` 会自动点击一次“开始生成”，等待新图片并传回 CLI。无需手动点击。若按钮被遮挡、项目切换或设置发生变化，扩展会停止，避免误提交。
-
-```sh
-flow status
-flow generate "一只蓝色纸船" -o ./boat.png
-```
 
 未设置 PATH 时使用 `.\flow.exe` 或 `./flow` 代替 `flow`。省略 `-o` 时写入当前目录，以随机文件名保存。多张结果按返回顺序命名为 `boat.png`、`boat-2.png` 等。请使用空闲文件名，默认不覆盖。保存网页结果图块的实际像素，统一输出 PNG，单张上限 20 MiB。
 
@@ -34,7 +63,74 @@ flow generate "一只蓝色纸船" -o ./boat.png
 {"success":true,"count":1,"path":"D:\\images\\boat.png","paths":["D:\\images\\boat.png"]}
 ```
 
-失败时退出码非 0，返回 `success: false` 和 `error`。同一时间只处理一个请求。提交后即使关闭开关或退出 CLI，已提交的云端任务也可能继续。出现超时、连接中断、图片缺失时，先检查 Flow 项目，不要自动重试。
+失败时退出码非 0，读取 `success: false`、`error`、`code`、`action` 和 `submission`。`SUBMISSION_UNKNOWN` 表示可能已提交。`SAVE_FAILED` 时先检查 `paths` 和原项目，优先找回已生成图片。同一时间只处理一个请求。提交后即使关闭开关或退出 CLI，已提交的云端任务也可能继续。出现超时、连接中断、图片缺失时，先检查 Flow 项目，不要自动重试。
+
+## Nano Banana API 兼容模式
+
+已有程序或技能可以继续用 Google Gen AI SDK。开发时把客户端的服务地址和密钥换成本机配置，发布时切回 Google。仅实现 [Nano Banana 文生图](https://ai.google.dev/gemini-api/docs/image-generation) 和 [generateContent](https://ai.google.dev/api/generate-content) 的同步单轮子集。此项目独立于 Google。
+
+### 启动
+
+1. 更新 CLI 和扩展到同一版本，按上文连接项目。在 Flow 选择 Nano Banana 模型、目标比例和 **x1**。确认 `flow status` 中的项目和设置无误。
+2. 在终端运行 `flow api`。默认只监听 `http://127.0.0.1:8765`，按 Ctrl+C 停止。需要其他端口时运行 `flow api --port 8877`，同时修改客户端的地址。
+3. 未设置 `FLOW_API_KEY` 时，终端会显示本次运行的随机密钥。把它填入客户端的 API Key 配置。也可以在两个终端预先设置相同的 `FLOW_API_KEY`。请单独生成本机密钥，不要向本机接口发送 Google 密钥。
+4. 将 SDK 的 `baseUrl`（Python 为 `base_url`）设为 `http://127.0.0.1:8765`。SDK 会追加版本号，直接发 REST 请求时需在路径中包含版本号。建议超时 250 秒，关闭自动重试，防止重复提交。
+
+### 同一程序切换本机和官方服务
+
+[Python 示例](examples/nano_banana.py) 使用 `models.generate_content`。[JavaScript 示例](examples/nano-banana.mjs) 使用 `interactions.create`。任选一个运行，每次调用会请求生成一张图片。在另一个终端进入解压目录，把下面的占位值替换为本机密钥。
+
+```powershell
+# Windows PowerShell
+$env:FLOW_API_KEY = "替换为本机密钥"
+$env:IMAGE_PROVIDER = "flow"
+python -m pip install google-genai
+python examples/nano_banana.py "白色背景上的一只纸船"
+```
+
+```sh
+# macOS
+export FLOW_API_KEY='替换为本机密钥'
+export IMAGE_PROVIDER=flow
+npm install @google/genai
+node examples/nano-banana.mjs "白色背景上的一只纸船"
+```
+
+以上两个示例都能在 Windows 和 macOS 使用。依赖只需为示例程序安装。建议在独立目录运行示例，避免改变现有项目依赖。
+
+| 示例配置 | 本机 Flow | Google 官方 |
+| --- | --- | --- |
+| `IMAGE_PROVIDER` | `flow`（默认） | `google` |
+| 密钥变量 | `FLOW_API_KEY` | `GEMINI_API_KEY` |
+| 地址 | `http://127.0.0.1:8765` | 使用 SDK 默认地址，清除自定义地址覆盖 |
+| 实际模型 | 网页选中的模型 | 请求指定的模型 |
+
+`IMAGE_PROVIDER` 是这两个示例的开关。已有应用可使用自己的配置方式。官方模式直接由应用调用 Google，按对应账号计费。本机连接失败时示例不会自动切换到官方服务。
+
+### REST 与兼容范围
+
+两个版本前缀 `/v1` 和 `/v1beta` 均可使用。用请求头 `x-goog-api-key` 传本机密钥，也兼容 `?key=`。为避免密钥出现在日志中，优先使用请求头。服务面向本机程序，不开放跨站浏览器请求。
+
+| 方法和路径 | 输入与输出 |
+| --- | --- |
+| `GET /v1beta/models` | 列出本机识别的模型名，不触发生图 |
+| `GET /v1beta/models/{model}` | 查询某个兼容名称 |
+| `POST /v1beta/models/{model}:generateContent` | 输入 `contents[0].parts[].text`，读取 `candidates[0].content.parts[0].inlineData.data` |
+| `POST /v1beta/interactions` | 输入 `model` 和 `input`（字符串或 text 块数组），读取 `steps[0].content[0].data` 或 SDK 的 `output_image.data` |
+
+例如，下面是发给 `/v1beta/models/gemini-3.1-flash-image:generateContent` 的 JSON 请求体。
+
+```json
+{
+  "contents": [{"role":"user","parts":[{"text":"白色背景上的一只纸船"}]}],
+  "generationConfig": {"responseModalities":["IMAGE"],"imageConfig":{"aspectRatio":"16:9"}}
+}
+```
+
+- 模型名用于兼容已有调用，不会自动切换网页模型。可使用 `gemini-nano-banana-3`、`gemini-3.1-flash-image-preview`、`gemini-3-pro-image-preview` 等。实际模型见响应头 `X-Flow-Model` 和响应的 `modelVersion` 或 `model`。如果必须使用指定模型，先在网页选好。
+- 每次只提交一张，返回 Base64 PNG。接口在内存中处理图片，文件由客户端保存。提示词和生成结果会保留在当前 Flow 项目中。提示词最长 10000 字符，请求体上限 128 KiB。
+- 可用 `imageConfig.aspectRatio` 或 `response_format.aspect_ratio` 校验比例，不符时不提交。比例省略时沿用网页设置。支持 `IMAGE` 或 `TEXT` 与 `IMAGE` 的组合，结果只包含图片。不支持指定分辨率、参考图编辑、多轮会话、工具、流式或批量任务。
+- 错误采用 `error.code`、`error.status`、`error.message`。401 表示密钥不匹配，409 表示接口忙。400 请查看参数或连接状态。若在提交后超时或中断，先检查项目，避免重复生成。
 
 ## 自动点击权限
 
@@ -46,8 +142,20 @@ flow generate "一只蓝色纸船" -o ./boat.png
 
 ### 移除
 
-先关掉开关，并从浏览器移除扩展。仅删除本工具创建的注册项和文件。Windows 的注册项位于 `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.googleflow.bridge` 和 `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.googleflow.bridge`，配置文件为 `%APPDATA%\FlowCLI\com.googleflow.bridge.json`。macOS 的配置文件名是 `com.googleflow.bridge.json`，位于 `~/Library/Application Support/` 下的 `Google/Chrome/NativeMessagingHosts/` 与 `Microsoft Edge/NativeMessagingHosts/`。最后可删除 CLI 文件。
+先关掉开关，并从浏览器移除扩展。仅删除本工具创建的注册项和文件。Windows 的注册项位于 `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.googleflow.bridge` 和 `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.googleflow.bridge`，配置文件为 `%APPDATA%\FlowCLI\com.googleflow.bridge.json`。macOS 的配置文件名是 `com.googleflow.bridge.json`，位于 `~/Library/Application Support/` 下的 `Google/Chrome/NativeMessagingHosts/` 与 `Microsoft Edge/NativeMessagingHosts/`。最后删除 NanoFlow 安装目录内本工具的文件，保留用户图片。如安装器添加了 PATH，Windows 移除用户 Path 中的 NanoFlow\bin 项，Mac 在对应的登录 shell 配置文件移除 `# Nano Flow` 和紧随的 PATH 行。
 
 ## 源码构建与测试
 
 在 `cli` 目录执行 `go test ./...`、`go vet ./...` 和 `go build -o ../flow.exe .`。macOS 构建使用 `GOOS=darwin GOARCH=arm64 go build -o ../flow .`，Intel 机器使用 `amd64`。在仓库根目录运行 `npm ci` 和 `npm test` 测试模拟 DOM。测试不会触发真实生图。
+
+### 自动构建安装包
+
+[GitHub Actions 工作流](.github/workflows/release.yml) 复用同一份打包脚本。普通分支提交不会触发发布，生成的压缩包无需提交到 Git。
+
+- **试构建**。在 Actions → Build Nano Flow → Run workflow 选择分支。完成后从 Artifacts 下载 `nano-flow-packages`，内含三个安装包、`release.json` 和 `SHA256SUMS`。手动运行不会创建 Release。
+- **准备发布**。让 `cli/agent.go` 中的版本和 `extension/manifest.json` 保持一致，推送对应的 `vX.Y.Z` 标签。工作流检查版本、测试扩展并交叉编译。Windows x64、Mac Apple Silicon 和 Mac Intel 分别执行 Go 测试，核对压缩包并离线运行对应的 CLI。全部通过后，工作流将同一批文件附到 GitHub Release 草稿，维护者审核后手动发布。测试不会启动浏览器或消耗生成额度。
+
+### 本地复现
+
+在仓库根目录运行 `python scripts/package.py`，用 Go 和 Python 3.9+ 构建三平台独立包、`release.json` 与 `SHA256SUMS`，输出到 `dist/v<版本号>/`。构建脚本只打包清单中的文件，不对外发布。浏览器 DOM 测试使用 npm，用户安装和 Agent 调用均不依赖 npm。
+可在对应系统运行 `python scripts/verify_package.py dist/v<版本号>`，核对当前平台的包并离线执行 `capabilities --json`。

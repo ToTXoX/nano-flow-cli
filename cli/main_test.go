@@ -62,7 +62,7 @@ func TestProtocol(t *testing.T) {
 	}
 	sendJSON(tx, Reply{ID: "a", Count: 2, Done: true})
 	dir := t.TempDir()
-	result, err := receive(c, Request{ID: "a", Method: "generate"}, filepath.Join(dir, "图片.png"))
+	result, err := receive(c, Request{ID: "a", Method: "generate"}, filepath.Join(dir, "图片.png"), nil)
 	if err != nil || result["count"] != 2 {
 		t.Fatal(result, err)
 	}

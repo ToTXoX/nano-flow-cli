@@ -12,16 +12,18 @@ import (
 )
 
 const (
-	hostName = "com.googleflow.bridge"
-	origin   = "chrome-extension://degbcenhifiaeahepnnmpgcnlpagepef/"
-	deadline = 210 * time.Second
-	maxFrame = 30 << 20
+	busyMessage = "当前有任务执行中，请等待完成。"
+	hostName    = "com.googleflow.bridge"
+	origin      = "chrome-extension://degbcenhifiaeahepnnmpgcnlpagepef/"
+	deadline    = 210 * time.Second
+	maxFrame    = 30 << 20
 )
 
 type Request struct {
-	ID     string `json:"id"`
-	Method string `json:"method"`
-	Prompt string `json:"prompt,omitempty"`
+	ID               string `json:"id"`
+	Method           string `json:"method"`
+	Prompt           string `json:"prompt,omitempty"`
+	ExpectedSettings string `json:"expectedSettings,omitempty"`
 }
 type Reply struct {
 	ID     string          `json:"id,omitempty"`
@@ -138,7 +140,7 @@ func serve(listener net.Listener, in io.Reader, out io.Writer) error {
 				continue
 			}
 			if pending != nil {
-				sendJSON(c, Reply{ID: req.ID, Error: "当前有任务执行中，请等待完成。"})
+				sendJSON(c, Reply{ID: req.ID, Error: busyMessage})
 				c.Close()
 				continue
 			}

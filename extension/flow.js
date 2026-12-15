@@ -89,7 +89,7 @@
     })
   }
 
-  async function generate(prompt, send) {
+  async function generate(prompt, send, expectedSettings) {
     if (typeof prompt !== 'string' || !clean(prompt) || prompt.length > 10000) throw new Error('请检查提示词。')
     if (!direct()) throw new Error('请收起侧栏、关闭 Flow 智能体并切到图片模式。')
     if (!editor() || !submit()) throw new Error('请打开 Flow 项目的所有媒体页面。')
@@ -97,6 +97,7 @@
     await checkImageMode()
     const expected = count()
     const settings = text(setting())
+    if (expectedSettings && settings !== expectedSettings) throw new Error('API 预检后生成设置已变化，未提交。')
     if (!expected) throw new Error('未识别网页输出张数，未提交。')
     const field = editor()
     job.signal.throwIfAborted()
@@ -194,7 +195,7 @@
       if (msg.method !== 'generate' || job) return send({ error: '已有任务执行中，未重复提交。' })
       job = { id: msg.id, key: port.name, signal: controller.signal }
       try {
-        await generate(msg.prompt, send)
+        await generate(msg.prompt, send, msg.expectedSettings)
       } catch (err) {
         send({ error: err.message + (job.submitted ? ' 请先检查项目再决定是否重试。' : '') })
       } finally {
