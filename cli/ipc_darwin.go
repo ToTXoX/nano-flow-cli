@@ -71,6 +71,10 @@ func installRoot() (string, error) {
 	}
 	return filepath.Join(root, "NanoFlow"), nil
 }
+
+const shellLine = `export PATH="$PATH:$HOME/Library/Application Support/NanoFlow/bin"`
+const shellBlock = "\n# Nano Flow\n" + shellLine + "\n"
+
 func addUserPath(dir string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -95,13 +99,12 @@ func addUserPath(dir string) (string, error) {
 	if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
 		return "manual", errors.New("未修改特殊 shell 配置文件")
 	}
-	line := `export PATH="$PATH:$HOME/Library/Application Support/NanoFlow/bin"`
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return "manual", err
 	}
 	for _, v := range bytes.Split(data, []byte("\n")) {
-		if string(v) == line {
+		if string(v) == shellLine {
 			return "present", nil
 		}
 	}
@@ -109,7 +112,7 @@ func addUserPath(dir string) (string, error) {
 	if err != nil {
 		return "manual", err
 	}
-	_, err = f.WriteString("\n# Nano Flow\n" + line + "\n")
+	_, err = f.WriteString(shellBlock)
 	closeErr := f.Close()
 	if err != nil || closeErr != nil {
 		return "manual", errors.Join(err, closeErr)

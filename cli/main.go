@@ -45,12 +45,19 @@ func main() {
 	}
 	result, err := cli(args)
 	if err != nil {
-		if args[0] == "setup" && len(args) == 1 {
+		if (args[0] == "setup" || args[0] == "uninstall") && len(args) == 1 {
 			fmt.Fprintln(os.Stderr, err)
 		} else {
 			json.NewEncoder(os.Stdout).Encode(failure(args[0], err))
 		}
 		os.Exit(1)
+	}
+	if args[0] == "uninstall" && len(args) == 1 {
+		fmt.Println(result["message"])
+		if result["filesPreserved"] == true {
+			fmt.Println("安装目录中还有用户文件或修改过的文件，已保留。")
+		}
+		return
 	}
 	if args[0] == "setup" && len(args) == 1 {
 		fmt.Printf("Nano Flow %s 已安装\n命令路径  %s\n扩展目录  %s\n", version, result["executablePath"], result["extensionPath"])
@@ -117,6 +124,8 @@ func cli(args []string) (map[string]any, error) {
 			return capabilities(), nil
 		case "setup":
 			return setup()
+		case "uninstall":
+			return uninstall(disconnectHost)
 		}
 	}
 	if len(args) == 1 && args[0] == "install" {

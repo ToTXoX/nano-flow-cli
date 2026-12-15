@@ -10,7 +10,8 @@ import (
 )
 
 // Redirect every registry operation to a fresh, single-test subtree.
-func TestWindowsRegistration(t *testing.T) {
+func isolatedHome(t *testing.T) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("APPDATA", filepath.Join(home, "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "Local"))
@@ -40,6 +41,11 @@ func TestWindowsRegistration(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+func TestWindowsRegistration(t *testing.T) {
+	isolatedHome(t)
+	home := filepath.Dir(os.Getenv("LOCALAPPDATA"))
 	root, err := installRoot()
 	if err != nil || root != filepath.Join(home, "Local", "NanoFlow") {
 		t.Fatal(root, err)
@@ -62,7 +68,7 @@ func TestWindowsRegistration(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	key, err := registry.OpenKey(k, "Environment", registry.QUERY_VALUE)
+	key, err := registry.OpenKey(settingsKey, "Environment", registry.QUERY_VALUE)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,11 +18,22 @@ import (
 	"time"
 )
 
+const defaultAPIPort = 8765
+const apiUsage = `flow api [--port 8765] [--copy-key]   启动前台服务，可选复制本机密钥
+flow api info [--port 8765] [--json]  查询服务、当前模型和接入参数
+flow api models [--json]              离线列出本机兼容的 Model ID
+
+使用 FLOW_API_KEY 设置本机密钥，未设置时生成临时密钥。不要使用 Google 密钥。`
+
 func runAPI(args []string) error {
+	if len(args) > 0 && (args[0] == "models" || args[0] == "info" || args[0] == "config") {
+		return runAPIQuery(args, os.Stdout)
+	}
 	flags := flag.NewFlagSet("flow api", flag.ContinueOnError)
-	port := flags.Int("port", 8765, "仅监听 127.0.0.1 的端口")
+	port := flags.Int("port", defaultAPIPort, "仅监听 127.0.0.1 的端口")
+	copyKey := flags.Bool("copy-key", false, "将本机 API 密钥复制到系统剪贴板")
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "flow api [--port 8765]\n使用 FLOW_API_KEY 设置本机密钥，未设置时生成临时密钥。不要使用 Google 密钥。")
+		fmt.Fprintln(flags.Output(), apiUsage)
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -31,7 +42,7 @@ func runAPI(args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 || *port < 1 || *port > 65535 {
-		return errors.New("用法：flow api [--port 8765]")
+		return errors.New(apiUsage)
 	}
 	key := strings.TrimSpace(os.Getenv("FLOW_API_KEY"))
 	addr := "127.0.0.1:" + strconv.Itoa(*port)
@@ -40,20 +51,33 @@ func runAPI(args []string) error {
 		return err
 	}
 	defer listener.Close()
-	if key == "" {
+	temporary := key == ""
+	if temporary {
 		token, err := newRequest("")
 		if err != nil {
 			return err
 		}
 		key = "flow-" + token.ID
-		fmt.Fprintln(os.Stderr, "仅本次有效的本机密钥", key)
+		if !*copyKey {
+			fmt.Fprintln(os.Stderr, "仅本次有效的本机密钥", key)
+		}
+	}
+	if *copyKey {
+		if err := copyAPIKey(key); err != nil {
+			return fmt.Errorf("复制本机密钥失败，服务未启动：%w", err)
+		}
+		fmt.Fprintln(os.Stderr, "本机 API 密钥已复制到系统剪贴板。")
+	}
+	if info, err := os.Stdin.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprintln(os.Stderr, "在此终端输入 c 并回车可复制本机 API 密钥。")
+		go handleKeyCopy(os.Stdin, os.Stderr, key, copyAPIKey)
 	}
 	srv := &http.Server{
-		Handler:           &apiHandler{key: key, generate: generateViaFlow},
+		Handler:           &apiHandler{key: key, temporary: temporary, generate: generateViaFlow},
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: deadline + 40*time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
-	fmt.Fprintf(os.Stderr, "Flow API http://%s  已启动。使用本机密钥，按 Ctrl+C 停止。\n", addr)
+	fmt.Fprintf(os.Stderr, "Flow API 已启动，按 Ctrl+C 停止。\nBase URL   http://%s\n认证头     x-goog-api-key\n另开终端运行 flow api info --port %d 查看当前模型，或运行 flow api models 列出所有 Model ID。\n", addr, *port)
 	return srv.Serve(listener)
 }
 
@@ -62,9 +86,10 @@ type imageResult struct {
 	Images    [][]byte
 }
 type apiHandler struct {
-	key      string
-	busy     atomic.Bool
-	generate func(context.Context, imageRequest) (imageResult, error)
+	key       string
+	temporary bool
+	busy      atomic.Bool
+	generate  func(context.Context, imageRequest) (imageResult, error)
 }
 
 func respond(w http.ResponseWriter, code int, data any) {
@@ -93,6 +118,14 @@ func (h *apiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		key = r.URL.Query().Get("key")
 	}
 	if h.key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(h.key)) != 1 {
+		// Discovery never sends a key, including to an unrelated service on this port.
+		if r.Method == http.MethodGet && r.URL.Path == "/v1beta/models" {
+			source := "FLOW_API_KEY"
+			if h.temporary {
+				source = "temporary"
+			}
+			w.Header().Set("X-Nano-Flow-Key-Source", source)
+		}
 		apiError(w, 401, "UNAUTHENTICATED", "请设置本机 Flow API 密钥。")
 		return
 	}
@@ -174,20 +207,29 @@ func checkSettings(status map[string]any, req imageRequest) (string, string, err
 	if status["count"] != float64(1) {
 		return "", "", errors.New("API 每次只生成一张，请先在 Flow 选择 x1。")
 	}
-	ratio := crop.FindStringSubmatch(settings)
-	if req.Ratio != "" && (len(ratio) != 3 || ratio[1]+":"+ratio[2] != req.Ratio) {
+	model, ratio := pageModel(settings)
+	if req.Ratio != "" && ratio != req.Ratio {
 		return "", "", fmt.Errorf("请先在 Flow 将比例设为 %s，未提交。", req.Ratio)
 	}
-	label := strings.TrimSpace(strings.TrimPrefix(settings, "🍌"))
-	if len(ratio) > 0 {
-		label = strings.TrimSpace(strings.SplitN(label, ratio[0], 2)[0])
+	if model == nil {
+		return "", "", errors.New("请先在 Flow 选择 Nano Banana 图片模型。")
 	}
-	for _, m := range imageModels {
-		if strings.EqualFold(label, m.Label) {
-			return settings, m.Name, nil
+	return settings, model.Name, nil
+}
+
+func pageModel(settings string) (*imageModel, string) {
+	label := strings.TrimSpace(strings.TrimPrefix(settings, "🍌"))
+	aspect := ""
+	if ratio := crop.FindStringSubmatch(label); len(ratio) == 3 {
+		label = strings.TrimSpace(strings.SplitN(label, ratio[0], 2)[0])
+		aspect = ratio[1] + ":" + ratio[2]
+	}
+	for i := range imageModels {
+		if strings.EqualFold(label, imageModels[i].Label) {
+			return &imageModels[i], aspect
 		}
 	}
-	return "", "", errors.New("请先在 Flow 选择 Nano Banana 图片模型。")
+	return nil, aspect
 }
 
 func generateViaFlow(ctx context.Context, req imageRequest) (imageResult, error) {

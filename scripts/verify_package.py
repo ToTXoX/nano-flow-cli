@@ -31,9 +31,12 @@ def verify(directory):
     exe, launcher = ("flow.exe", "Setup.cmd") if win else ("flow", "Setup.command")
     if (item["executable"], item["launcher"], item["setupArgs"]) != (exe, launcher, ["setup", "--json"]):
         raise ValueError("Invalid setup instructions in release.json")
+    uninstaller = "Uninstall.cmd" if win else "Uninstall.command"
+    if item["uninstaller"] != uninstaller or item["uninstallArgs"] != ["uninstall", "--json"]:
+        raise ValueError("Invalid uninstall instructions in release.json")
     assets = Path(__file__).resolve().parents[1] / "cli" / "assets.txt"
     expected = set(assets.read_text().split()) | {
-        exe, launcher, "README.md", "examples/nano_banana.py", "examples/nano-banana.mjs"}
+        exe, launcher, uninstaller, "README.md", "examples/nano_banana.py", "examples/nano-banana.mjs"}
     if win:
         with zipfile.ZipFile(path) as z:
             if sorted(z.namelist()) != sorted(expected) or z.testzip():
@@ -43,7 +46,7 @@ def verify(directory):
         with tarfile.open(path) as tar:
             if sorted(tar.getnames()) != sorted(expected) or not all(m.isfile() for m in tar):
                 raise ValueError("Invalid tar contents")
-            if not all(tar.getmember(n).mode & 0o100 for n in (exe, launcher)):
+            if not all(tar.getmember(n).mode & 0o100 for n in (exe, launcher, uninstaller)):
                 raise ValueError("Missing executable permission")
             data = tar.extractfile(exe).read()
 
@@ -53,6 +56,8 @@ def verify(directory):
         program.chmod(0o755)
         output = subprocess.check_output([program, "capabilities", "--json"], timeout=20)
         caps = json.loads(output)
+        if "uninstall" not in caps["commands"]:
+            raise ValueError("Uninstall command unavailable")
         if not caps["success"] or (caps["os"], caps["arch"], caps["version"]) != (system, arch, version):
             raise ValueError("CLI does not match the release or runner")
     print(f"Verified {path.name}")

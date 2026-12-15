@@ -50,7 +50,7 @@ def archive(path, files):
                 for name, data in files.items():
                     info = tarfile.TarInfo(name)
                     info.size = len(data)
-                    info.mode = 0o755 if name in ("flow", "Setup.command") else 0o644
+                    info.mode = 0o755 if name in ("flow", "Setup.command", "Uninstall.command") else 0o644
                     tar.addfile(info, io.BytesIO(data))
 
 
@@ -77,6 +77,10 @@ def main():
             win = system == "windows"
             exe = "flow.exe" if win else "flow"
             entry = "Setup.cmd" if win else "Setup.command"
+            uninstaller = "Uninstall.cmd" if win else "Uninstall.command"
+            uninstall_script = (CLI / uninstaller).read_text(encoding="utf8")
+            if win:
+                uninstall_script = uninstall_script.replace("\n", "\r\n")
             program = Path(temp) / exe
             subprocess.run(
                 ["go", "build", "-buildvcs=false", "-trimpath", "-ldflags",
@@ -86,9 +90,11 @@ def main():
             suffix = "windows-amd64.zip" if win else f"macos-{arch}.tar.gz"
             filename = f"nano-flow-{version}-{suffix}"
             file = out / filename
-            archive(file, {exe: program.read_bytes(), entry: launcher.encode(), **assets, **docs})
+            archive(file, {exe: program.read_bytes(), entry: launcher.encode(),
+                           uninstaller: uninstall_script.encode(), **assets, **docs})
             items.append(dict(os=system, arch=arch, file=filename, sha256=digest(file.read_bytes()),
-                              executable=exe, launcher=entry, setupArgs=["setup", "--json"]))
+                              executable=exe, launcher=entry, setupArgs=["setup", "--json"],
+                              uninstaller=uninstaller, uninstallArgs=["uninstall", "--json"]))
             if win:
                 (ROOT / "flow.exe").write_bytes(program.read_bytes())
             print(filename, flush=True)

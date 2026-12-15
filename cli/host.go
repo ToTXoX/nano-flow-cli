@@ -135,7 +135,7 @@ func serve(listener net.Listener, in io.Reader, out io.Writer) error {
 			raw, err := readFrame(c, 128<<10)
 			var req Request
 			if err != nil || json.Unmarshal(raw, &req) != nil || req.ID == "" ||
-				(req.Method != "status" && req.Method != "generate") {
+				(req.Method != "status" && req.Method != "generate" && req.Method != "disconnect") {
 				c.Close()
 				continue
 			}
@@ -143,6 +143,12 @@ func serve(listener net.Listener, in io.Reader, out io.Writer) error {
 				sendJSON(c, Reply{ID: req.ID, Error: busyMessage})
 				c.Close()
 				continue
+			}
+			// Check and disconnect in the same loop that serializes generation.
+			if req.Method == "disconnect" {
+				sendJSON(c, Reply{ID: req.ID, Done: true})
+				c.Close()
+				return nil
 			}
 			id, pending = req.ID, c
 			d := deadline

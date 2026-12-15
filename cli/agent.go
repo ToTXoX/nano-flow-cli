@@ -10,15 +10,18 @@ import (
 	"strings"
 )
 
-const version = "0.7.0"
+const version = "0.7.1"
 const usage = `Nano Flow · local Google Flow image generation
 
   flow setup --json           Install this bundle for the current user
+  flow uninstall [--json]     Disconnect and remove this user's Nano Flow installation
   flow doctor --json          Check ready, code and action before generation
   flow capabilities --json    Discover commands, formats and API offline
   flow status                 Read the connected project's settings
   flow generate "prompt" [-o result.png]
-  flow api [--port 8765]      Start the optional local API in the foreground
+  flow api [--port 8765] [--copy-key]   Start the API and optionally copy its local key
+  flow api info [--port 8765] [--json]  Show API settings and the current model
+  flow api models [--json]    List supported local model IDs offline
   flow install                Register the current executable in place (legacy)
   flow --version
 
@@ -41,6 +44,8 @@ func failure(command string, err error) map[string]any {
 		switch command {
 		case "setup", "install":
 			e.code, e.action = "INSTALL_FAILED", "CHECK_INSTALLATION"
+		case "uninstall":
+			e.code, e.action = "UNINSTALL_FAILED", "CHECK_INSTALLATION"
 		case "status":
 			e.code, e.action = "STATUS_FAILED", "RUN_DOCTOR"
 		}
@@ -60,11 +65,11 @@ func capabilities() map[string]any {
 	}
 	return map[string]any{
 		"version": version, "os": runtime.GOOS, "arch": runtime.GOARCH,
-		"commands":  []string{"setup", "doctor", "capabilities", "status", "generate", "api", "install"},
+		"commands":  []string{"setup", "uninstall", "doctor", "capabilities", "status", "generate", "api", "install"},
 		"extension": map[string]any{"id": strings.Split(origin, "/")[2], "compatibleVersions": []string{"0.6.x", "0.7.x"}, "transport": "nativeMessaging"},
 		"generate": map[string]any{"usage": `flow generate "prompt" [-o file.png]`, "flags": []string{"-o", "--output"},
 			"format": "png", "countFromPage": true, "maxCount": 4, "maxPromptLength": 10000, "autoRetry": false},
-		"api": map[string]any{"foreground": true, "defaultURL": "http://127.0.0.1:8765", "versions": []string{"v1", "v1beta"},
+		"api": map[string]any{"foreground": true, "queries": []string{"info", "config", "models"}, "defaultURL": "http://127.0.0.1:8765", "versions": []string{"v1", "v1beta"},
 			"methods": []string{"generateContent", "interactions", "models.list", "models.get"}, "modelAliases": names, "modelFromPage": true, "count": 1},
 	}
 }
@@ -72,6 +77,14 @@ func capabilities() map[string]any {
 // A host is usable only if the manifest still points to a real program and
 // permits this extension alone. Never launch a program found in a manifest.
 func readHost(file string) string {
+	path := manifestHost(file)
+	if !isProgram(path) {
+		return ""
+	}
+	return path
+}
+
+func manifestHost(file string) string {
 	var m struct {
 		Name, Path, Type string
 		Origins          []string `json:"allowed_origins"`
@@ -79,9 +92,6 @@ func readHost(file string) string {
 	data, err := os.ReadFile(file)
 	if err != nil || json.Unmarshal(data, &m) != nil || m.Name != hostName || m.Type != "stdio" ||
 		len(m.Origins) != 1 || m.Origins[0] != origin || !filepath.IsAbs(m.Path) {
-		return ""
-	}
-	if !isProgram(m.Path) {
 		return ""
 	}
 	return m.Path

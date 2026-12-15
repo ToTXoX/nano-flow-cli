@@ -110,6 +110,11 @@ func addUserPath(dir string) (string, error) {
 	if err != nil {
 		return "manual", err
 	}
+	notifyPathChange()
+	return "added", nil
+}
+
+func notifyPathChange() {
 	if settingsKey == registry.CURRENT_USER {
 		// Let Explorer pick up the updated user PATH for new terminals.
 		env, _ := windows.UTF16PtrFromString("Environment")
@@ -117,7 +122,6 @@ func addUserPath(dir string) (string, error) {
 		const hwndBroadcast, wmSettingChange, abortIfHung = 0xffff, 0x001a, 2
 		send.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(env)), abortIfHung, 1000, 0)
 	}
-	return "added", nil
 }
 
 func register(manifest []byte) error {

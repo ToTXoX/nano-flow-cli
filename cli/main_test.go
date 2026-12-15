@@ -54,6 +54,14 @@ func TestProtocol(t *testing.T) {
 	if err != nil || json.Unmarshal(busy, &reply) != nil || reply.ID != "b" || reply.Error == "" {
 		t.Fatal(err, string(busy))
 	}
+	stop, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop.Close()
+	if err = disconnectClient(stop); err == nil || failure("uninstall", err)["code"] != "BUSY" {
+		t.Fatal("uninstall interrupted an active generation", err)
+	}
 	var pic bytes.Buffer
 	png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 1)))
 	sendJSON(tx, Reply{ID: "stale", Error: "stale"})

@@ -17,10 +17,24 @@ import (
 //go:embed assets.txt
 var assetList string
 
+//go:embed Uninstall.cmd
+var windowsUninstall string
+
+//go:embed Uninstall.command
+var macUninstall string
+
+func uninstallLauncher() (string, []byte) {
+	if runtime.GOOS == "windows" {
+		return "Uninstall.cmd", []byte(strings.ReplaceAll(strings.ReplaceAll(windowsUninstall, "\r\n", "\n"), "\n", "\r\n"))
+	}
+	return "Uninstall.command", []byte(strings.ReplaceAll(macUninstall, "\r\n", "\n"))
+}
+
 // scripts/package.py pins the exact files shipped alongside release binaries.
 var assetHash string
 
-const owner = "nano-flow-cli\n"
+const legacyOwner = "nano-flow-cli\n"
+const owner = "nano-flow-cli v2\n"
 
 func programName() string {
 	if runtime.GOOS == "windows" {
@@ -30,12 +44,13 @@ func programName() string {
 }
 func stableExe(root string) string { return filepath.Join(root, "bin", programName()) }
 func locations(root string) map[string]any {
+	launcher, _ := uninstallLauncher()
 	return map[string]any{"executablePath": stableExe(root), "extensionPath": filepath.Join(root, "extension"),
-		"skillPath": filepath.Join(root, "skills", "nano-flow")}
+		"skillPath": filepath.Join(root, "skills", "nano-flow"), "uninstallPath": filepath.Join(root, launcher)}
 }
 func managed(root string) bool {
 	data, err := os.ReadFile(filepath.Join(root, ".nano-flow"))
-	return err == nil && string(data) == owner
+	return err == nil && (string(data) == owner || string(data) == legacyOwner)
 }
 
 func replaceFile(path string, data []byte, mode os.FileMode) error {
@@ -128,7 +143,8 @@ func deploy(root, exe string) (string, error) {
 	if err = ensureDirectory(root, "."); err != nil {
 		return "", err
 	}
-	if !managed(root) {
+	existing := managed(root)
+	if !existing {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			return "", err
@@ -138,6 +154,24 @@ func deploy(root, exe string) (string, error) {
 		}
 		if err = replaceFile(filepath.Join(root, ".nano-flow"), []byte(owner), 0600); err != nil {
 			return "", err
+		}
+	}
+	record, err := readReceipt(root)
+	if err != nil {
+		return "", err
+	}
+	if record == nil {
+		marker, _ := os.ReadFile(filepath.Join(root, ".nano-flow"))
+		legacy := string(marker) == legacyOwner
+		record = &receipt{Files: map[string]string{}, PathAdded: legacy}
+		if legacy { // v0.7.0 predates receipts.
+			oldHost := filepath.Join("versions", "0.7.0", programName())
+			if err := checkParents(root, oldHost); err != nil {
+				return "", err
+			}
+			if b, err := os.ReadFile(filepath.Join(root, oldHost)); err == nil {
+				record.Files[oldHost] = checksum(b)
+			}
 		}
 	}
 	// Use a versioned host so a browser holding the previous exe open
@@ -157,6 +191,22 @@ func deploy(root, exe string) (string, error) {
 		return "", err
 	}
 	if err = replaceFile(stableExe(root), binary, 0700); err != nil {
+		return "", err
+	}
+	launcher, script := uninstallLauncher()
+	if err = replaceFile(filepath.Join(root, launcher), script, 0700); err != nil {
+		return "", err
+	}
+	for name, data := range assets {
+		record.Files[filepath.FromSlash(name)] = checksum(data)
+	}
+	record.Files[launcher] = checksum(script)
+	record.Files[host] = checksum(binary)
+	record.Files[filepath.Join("bin", programName())] = record.Files[host]
+	if err = record.save(root); err != nil {
+		return "", err
+	}
+	if err = replaceFile(filepath.Join(root, ".nano-flow"), []byte(owner), 0600); err != nil {
 		return "", err
 	}
 	return filepath.Join(root, host), nil
@@ -227,5 +277,18 @@ func setupFrom(exe string, probe func() (map[string]any, error)) (map[string]any
 		return nil, errors.New("宿主注册校验失败")
 	}
 	configurePath(out, root, existing, addUserPath)
+	if out["pathStatus"] == "added" {
+		record, err := readReceipt(root)
+		if err != nil {
+			return nil, err
+		}
+		if record == nil {
+			return nil, errors.New("安装记录丢失")
+		}
+		record.PathAdded = true
+		if err = record.save(root); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }

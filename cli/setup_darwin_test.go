@@ -7,11 +7,17 @@ import (
 	"testing"
 )
 
-func TestMacRegistration(t *testing.T) {
+func isolatedHome(t *testing.T) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/zsh")
 	t.Setenv("PATH", home)
+}
+
+func TestMacRegistration(t *testing.T) {
+	isolatedHome(t)
+	home := os.Getenv("HOME")
 	exe := fixture(t)
 	offline := func() (map[string]any, error) { return nil, os.ErrNotExist }
 	for i := 0; i < 2; i++ {
@@ -27,7 +33,34 @@ func TestMacRegistration(t *testing.T) {
 	if len(registeredHosts()) != 2 {
 		t.Fatal("missing registration")
 	}
+	if _, err := uninstall(noConnection); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(filepath.Join(home, ".zprofile"))
+	if err != nil || len(data) != 0 {
+		t.Fatal(err, string(data))
+	}
 	if _, err = socketPath(false); !os.IsNotExist(err) {
 		t.Fatal("doctor created a socket directory")
+	}
+}
+
+func TestMacProfilePreserved(t *testing.T) {
+	isolatedHome(t)
+	home := os.Getenv("HOME")
+	t.Setenv("SHELL", "/bin/bash")
+	file := filepath.Join(home, ".profile")
+	original := "# custom profile\nexport PATH=/test:$PATH"
+	if err := os.WriteFile(file, []byte(original), 0640); err != nil {
+		t.Fatal(err)
+	}
+	installFixture(t)
+	t.Setenv("SHELL", "/bin/zsh")
+	if _, err := uninstall(noConnection); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || string(data) != original {
+		t.Fatal(err, string(data))
 	}
 }

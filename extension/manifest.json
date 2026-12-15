@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Flow CLI",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "连接当前 Google Flow 项目，查看生成设置，允许本机 CLI 自动生图。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAi2eGYQ1N6EfTYIK2RUYJoyuyP4CzQ8Al8ZLvWiohfNXAYOMCZGDPlR1W5vfpP/2dBZutDwS+eyYsE3lRBzac/DHQm8Z8cUw6HdNp+wq8Bxa1BGs++MTe/8zJTYI9CletqAYJlVT5ytKnb2kueRC7WQUY8eVI6rBaCNheGhmvPcXDQP9/pzM5CGhyskOx+CXouM07aiFqT1tH2FIvAtVup3WVrZ0etjk/D54ofwYvw0LQxi3j2lqHOP8jl8LTnJnz0Yb0vKjyJUIv4IuX+ZFf+Ls7PHgS39f6R+oaBx9hmw/6kglnA5bk7xWC1m1ZD6I0/A1oHG1z1UQ3xH5poodevQIDAQAB",
   "permissions": [

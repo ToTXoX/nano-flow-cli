@@ -69,11 +69,22 @@ flow generate "一只蓝色纸船" -o ./boat.png
 
 已有程序或技能可以继续用 Google Gen AI SDK。开发时把客户端的服务地址和密钥换成本机配置，发布时切回 Google。仅实现 [Nano Banana 文生图](https://ai.google.dev/gemini-api/docs/image-generation) 和 [generateContent](https://ai.google.dev/api/generate-content) 的同步单轮子集。此项目独立于 Google。
 
+### 查询 Model ID 和接入信息
+
+```sh
+flow api models
+flow api info
+```
+
+- `flow api models` 离线列出网页模型名称和本机可填的 **Model ID**。例如网页选中 Nano Banana 2 时，可以填 `gemini-3.1-flash-image`。这些 ID 是本机兼容名称，切换到 Google 官方服务时请核对官方支持的模型。
+- `flow api info` 显示 **Base URL**、服务状态、密钥来源、认证头、当前网页模型、比例、张数和 REST 地址。自定义端口用 `flow api info --port 8877`。两个查询都不会启动服务或生成图片。查询结果不显示密钥。在运行服务的终端输入 `c` 并回车，即可复制当前密钥。
+- Agent 可用 `flow api models --json` 或 `flow api info --json`（也可写作 `flow api config --json`）。读取 `baseUrl`、`modelId` 和 `models[].id`。无法确认网页模型时 `modelId` 为 `null`。检查 `ready` 判断本机服务和网页设置是否就绪，密钥有效性需另外通过认证请求确认。
+
 ### 启动
 
 1. 更新 CLI 和扩展到同一版本，按上文连接项目。在 Flow 选择 Nano Banana 模型、目标比例和 **x1**。确认 `flow status` 中的项目和设置无误。
 2. 在终端运行 `flow api`。默认只监听 `http://127.0.0.1:8765`，按 Ctrl+C 停止。需要其他端口时运行 `flow api --port 8877`，同时修改客户端的地址。
-3. 未设置 `FLOW_API_KEY` 时，终端会显示本次运行的随机密钥。把它填入客户端的 API Key 配置。也可以在两个终端预先设置相同的 `FLOW_API_KEY`。请单独生成本机密钥，不要向本机接口发送 Google 密钥。
+3. 要在启动时直接复制密钥，运行 `flow api --copy-key`，此时终端不会打印密钥。也可在服务终端输入 `c` 并回车再次复制。注意系统剪贴板历史可能保留密钥。默认启动且未设置 `FLOW_API_KEY` 时，终端会显示本次运行的随机密钥。把它填入客户端的 API Key 配置。也可以在两个终端预先设置相同的 `FLOW_API_KEY`。请单独生成本机密钥，不要向本机接口发送 Google 密钥。
 4. 将 SDK 的 `baseUrl`（Python 为 `base_url`）设为 `http://127.0.0.1:8765`。SDK 会追加版本号，直接发 REST 请求时需在路径中包含版本号。建议超时 250 秒，关闭自动重试，防止重复提交。
 
 ### 同一程序切换本机和官方服务
@@ -140,9 +151,29 @@ node examples/nano-banana.mjs "白色背景上的一只纸船"
 
 扩展用 Native Messaging 连接由浏览器启动的同一份 CLI 程序。Windows 使用当前用户的命名管道，macOS 使用 `~/.flow-cli/flow.sock`。仅绑定一个标签页和一个项目，支持普通和多账号的项目地址。工具不导出 Google 登录凭证。通信设计参考 [Blade Bridge](https://github.com/LLRHook/claude-extension-communication)。
 
-### 移除
+## 卸载
 
-先关掉开关，并从浏览器移除扩展。仅删除本工具创建的注册项和文件。Windows 的注册项位于 `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.googleflow.bridge` 和 `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.googleflow.bridge`，配置文件为 `%APPDATA%\FlowCLI\com.googleflow.bridge.json`。macOS 的配置文件名是 `com.googleflow.bridge.json`，位于 `~/Library/Application Support/` 下的 `Google/Chrome/NativeMessagingHosts/` 与 `Microsoft Edge/NativeMessagingHosts/`。最后删除 NanoFlow 安装目录内本工具的文件，保留用户图片。如安装器添加了 PATH，Windows 移除用户 Path 中的 NanoFlow\bin 项，Mac 在对应的登录 shell 配置文件移除 `# Nano Flow` 和紧随的 PATH 行。
+从 **v0.7.1** 起，Windows 和 Mac 都可以自动卸载。
+
+1. 等生图完成后，在 `edge://extensions` 或 `chrome://extensions` 移除橙色纸船扩展。使用 `flow api` 时先按 Ctrl+C 停止服务。
+2. 在解压包或安装目录双击 **Uninstall.cmd**（Windows）或 **Uninstall.command**（Mac），按 `Y` 确认。也可以直接执行 `flow uninstall`，Agent 使用 `flow uninstall --json`。命令行不会再次询问。
+
+卸载会断开空闲连接，移除当前用户的宿主注册、安装器添加的 PATH、客户端、扩展文件及随包安装的 Skill。用户图片、解压包和自行复制到其他地方的 Skill 会保留。
+
+<details>
+<summary>卸载入口位置、旧版兼容与 Agent 返回码</summary>
+
+| 平台 | 已安装的卸载入口 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\NanoFlow\Uninstall.cmd` |
+| macOS | `~/Library/Application Support/NanoFlow/Uninstall.command` |
+
+已打开的终端需要重开才能看到 PATH 变化。
+
+- **旧版用户**。v0.7.0 的 `setup` 用户可直接运行新版解压包中的卸载入口，无需先升级。请先关掉旧版纸船开关。旧版 Windows 没有记录 PATH 来源，只清理与固定安装目录完全匹配的 `NanoFlow\bin` 项。通过 `flow install` 原地注册的用户只移除本工具的注册，保留原程序。
+- **Agent**。生成中返回 `BUSY`，不会中断任务。若返回 `DISCONNECT_REQUIRED`，关闭旧版开关再试。已卸载时再次用包内程序运行会返回 `NOT_INSTALLED`。浏览器自身的扩展条目由用户移除。
+
+</details>
 
 ## 源码构建与测试
 
