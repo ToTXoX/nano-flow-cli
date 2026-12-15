@@ -202,7 +202,7 @@ var crop = regexp.MustCompile(`(?:crop_|aspect_ratio_)?([0-9]+)\s*[_:：/]\s*([0
 func checkSettings(status map[string]any, req imageRequest) (string, string, error) {
 	settings, _ := status["settings"].(string)
 	if status["directMode"] != true || status["editor"] != true || status["submit"] != true || status["draft"] != false {
-		return "", "", errors.New("请打开 Flow 图片项目、关闭智能体并清空提示框。")
+		return "", "", errors.New("无法确认直接生图模式，请检查项目、提示框和扩展版本。")
 	}
 	if status["count"] != float64(1) {
 		return "", "", errors.New("API 每次只生成一张，请先在 Flow 选择 x1。")
@@ -232,13 +232,28 @@ func pageModel(settings string) (*imageModel, string) {
 	return nil, aspect
 }
 
+// Read-only discovery stays separate from generation. The agent composer
+// hides model, aspect ratio and count until the extension switches modes.
+func generationSettings(ctx context.Context, req imageRequest, run func([]string) (map[string]any, error)) (string, string, error) {
+	status, err := run([]string{"status"})
+	if err != nil {
+		return "", "", err
+	}
+	if status["canPrepare"] == true && status["draft"] == false {
+		if err := ctx.Err(); err != nil {
+			return "", "", err
+		}
+		status, err = run([]string{"prepare"})
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return checkSettings(status, req)
+}
+
 func generateViaFlow(ctx context.Context, req imageRequest) (imageResult, error) {
 	var out imageResult
-	status, err := cli([]string{"status"})
-	if err != nil {
-		return out, err
-	}
-	settings, actual, err := checkSettings(status, req)
+	settings, actual, err := generationSettings(ctx, req, cli)
 	if err != nil {
 		return out, err
 	}

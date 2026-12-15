@@ -341,13 +341,148 @@ test('project switch during PNG encoding prevents returning any pixels', async t
   assert.equal(f.messages.some(m => m.data || m.done), false)
 })
 
-test('draft and agent mode are left untouched', async t => {
+function agentMode(f) {
+  const toggle = f.doc.querySelector('flow-agent-mode-switch button')
+  const settings = f.doc.querySelector('.settings-trigger-button')
+  settings.remove()
+  toggle.setAttribute('aria-pressed', 'true')
+  const clicks = []
+  toggle.onclick = () => {
+    clicks.push('agent')
+    setTimeout(() => {
+      toggle.setAttribute('aria-pressed', 'false')
+      f.doc.body.append(settings)
+    }, 10)
+  }
+  return { toggle, settings, clicks }
+}
+
+test('status is read-only and CLI switches the agent off once before filling the prompt', async t => {
   const f = await fixture(t)
+  const { clicks } = agentMode(f)
+  const { status } = await f.call('status')
+  assert.equal(status.directMode, false)
+  assert.equal(status.canPrepare, true)
+  assert.deepEqual(clicks, [])
+  assert.equal((await f.call()).done, true)
+  assert.deepEqual(clicks, ['agent'])
+  assert.equal(f.submits, 1)
+})
+
+test('prepare closes only the agent sidebar, switches mode and reports actual API settings', async t => {
+  const f = await apiFixture(t)
+  const { toggle, clicks } = agentMode(f)
+  toggle.remove()
+  const unrelated = f.doc.createElement('button')
+  unrelated.textContent = '关闭'
+  unrelated.onclick = () => clicks.push('wrong')
+  const header = f.doc.createElement('header')
+  header.innerHTML = '<button aria-label="打开会话历史记录"></button><button aria-label="智能体设置"></button><button aria-label="关闭"></button>'
+  f.doc.body.append(unrelated, header)
+  header.lastChild.onclick = () => {
+    clicks.push('sidebar')
+    header.remove()
+    f.doc.querySelector('flow-agent-mode-switch').append(toggle)
+  }
+  assert.equal((await f.call('status')).status.canPrepare, true)
+  const prepared = await f.call('prepare')
+  assert.equal(prepared.status.settings, single)
+  assert.equal(prepared.status.directMode, true)
+  assert.equal(prepared.status.busy, false)
+  assert.equal(f.field.textContent, '')
+  assert.equal(f.submits, 0)
+  assert.deepEqual(f.calls, [])
+  f.onSubmit = label => f.tile('result', label)
+  assert.equal((await f.generate()).done, true)
+  assert.deepEqual(clicks, ['sidebar', 'agent'])
+  assert.equal(f.submits, 1)
+})
+
+test('video settings switch to images and read the new count without changing the library filter', async t => {
+  const f = await fixture(t)
+  const settings = f.doc.querySelector('.settings-trigger-button')
+  settings.textContent = 'Veo 3 crop_16_9 x2'
+  const overlay = f.doc.querySelector('.cdk-overlay-container')
+  const library = f.doc.createElement('button')
+  library.setAttribute('role', 'radio')
+  library.textContent = '图片'
+  f.doc.body.append(library)
+  const clicks = []
+  library.onclick = () => clicks.push('wrong')
+  settings.onclick = () => {
+    overlay.innerHTML = '<button role="radio" aria-checked="false">图片</button><button role="radio" aria-checked="true">视频</button>'
+    const radio = overlay.firstChild
+    radio.onclick = () => {
+      clicks.push('image')
+      radio.setAttribute('aria-checked', 'true')
+      setTimeout(() => { settings.textContent = single }, 20)
+    }
+    radio.onkeydown = e => { if (e.key === 'Escape') overlay.replaceChildren() }
+  }
+  assert.equal((await f.call('status')).status.canPrepare, true)
+  const result = await f.call('prepare')
+  assert.equal(result.status.settings, single)
+  assert.equal(result.status.count, 1)
+  assert.deepEqual(clicks, ['image'])
+  assert.equal(f.submits, 0)
+})
+
+test('preserves drafts and reference material before and after switching modes', async t => {
+  const f = await fixture(t)
+  const { toggle, settings, clicks } = agentMode(f)
   f.field.textContent = 'draft'
   assert.match((await f.call()).error, /草稿/)
   assert.equal(f.field.textContent, 'draft')
-  f.doc.querySelector('[aria-pressed]').setAttribute('aria-pressed','true')
+  f.field.innerHTML = '<img alt="reference">'
+  assert.match((await f.call('prepare')).error, /草稿/)
+  assert.deepEqual(clicks, [])
+  f.field.replaceChildren()
+  toggle.onclick = () => {
+    toggle.setAttribute('aria-pressed', 'false')
+    f.doc.body.append(settings)
+    f.field.textContent = 'existing image draft'
+  }
+  assert.match((await f.call()).error, /草稿/)
+  assert.equal(f.field.textContent, 'existing image draft')
+  assert.equal(f.submits, 0)
+})
+
+test('a disabled switch, ambiguous controls and mode drift after API preflight never submit', async t => {
+  const f = await apiFixture(t)
+  const { toggle, clicks } = agentMode(f)
+  assert.match((await f.generate()).error, /设置已变化/)
+  toggle.disabled = true
   assert.match((await f.call()).error, /智能体/)
+  toggle.disabled = false
+  toggle.after(toggle.cloneNode())
+  assert.equal((await f.call('status')).status.canPrepare, false)
+  assert.match((await f.call()).error, /无法确认/)
+  assert.deepEqual(clicks, [])
+  assert.equal(f.field.textContent, '')
+  assert.equal(f.submits, 0)
+})
+
+test('prepare tolerates a different agent send button and waits for the direct controls', async t => {
+  const f = await fixture(t)
+  const { toggle, settings } = agentMode(f)
+  const generate = f.doc.querySelector('.generate-icon-button')
+  generate.remove()
+  toggle.onclick = () => {
+    toggle.setAttribute('aria-pressed', 'false')
+    f.doc.body.append(settings)
+    setTimeout(() => f.doc.body.append(generate), 15)
+  }
+  assert.equal((await f.call('status')).status.canPrepare, true)
+  assert.equal((await f.call('prepare')).status.directMode, true)
+  assert.equal(f.submits, 0)
+})
+
+test('disconnect during an agent transition cancels the job before typing', async t => {
+  const f = await fixture(t)
+  const { toggle } = agentMode(f)
+  toggle.onclick = () => setTimeout(() => f.port.disconnect(), 5)
+  await f.call()
+  assert.equal(f.field.textContent, '')
   assert.equal(f.submits, 0)
 })
 
@@ -437,6 +572,10 @@ test('popup follows live project data and only changes connection on demand', as
   assert.equal(requests.at(-1).tabId, 8)
   assert.equal(el('toggle').getAttribute('aria-checked'), 'true')
   assert.equal(el('state').textContent, '已连接')
+  data.info.directMode = false
+  data.info.canPrepare = true
+  await w.update()
+  assert.match(el('notice').textContent, /自动切换/)
   data.busy = true
   await w.update()
   assert.equal(el('state').textContent, '生成中')

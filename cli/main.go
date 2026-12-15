@@ -138,6 +138,7 @@ func cli(args []string) (map[string]any, error) {
 	var path string
 	switch {
 	case q.Method == "status" && len(args) == 1:
+	case q.Method == "prepare" && (len(args) == 1 || (len(args) == 2 && args[1] == "--json")):
 	case q.Method == "generate" && (len(args) == 2 || (len(args) == 4 && (args[2] == "-o" || args[2] == "--output"))):
 		q.Prompt = strings.TrimSpace(args[1])
 		if q.Prompt == "" || utf8.RuneCountInString(q.Prompt) > 10000 {
@@ -183,6 +184,8 @@ func dispatch(q Request, path string, sink func([]byte)) (map[string]any, error)
 	limit := deadline + 5*time.Second
 	if q.Method == "status" {
 		limit = 12 * time.Second
+	} else if q.Method == "prepare" {
+		limit = 32 * time.Second
 	}
 	conn.SetDeadline(time.Now().Add(limit))
 	var result map[string]any
@@ -221,7 +224,7 @@ func receive(r io.Reader, q Request, path string, sink func([]byte)) (map[string
 			}
 			return nil, errors.New(reply.Error)
 		}
-		if q.Method == "status" {
+		if q.Method == "status" || q.Method == "prepare" {
 			var status map[string]any
 			if json.Unmarshal(reply.Status, &status) != nil || status == nil {
 				return nil, errors.New("状态无效")

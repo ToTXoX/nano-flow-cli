@@ -21,8 +21,9 @@ function render(data) {
   if (!note && !key) note = '请先打开 Google Flow 项目，再开启连接。'
   else if (!note && !info) note = '请刷新项目页，再打开扩展。'
   else if (!note && busy) note = '正在等待图片，断开连接将中止回传。'
-  else if (!note && !info.directMode) note = '请收起侧栏，关闭 Flow 智能体并选择图片模式。'
   else if (!note && info.draft) note = '提示框中有草稿，请先处理后再生成。'
+  else if (!note && info.canPrepare) note = '生成前将自动切换到直接生图模式，沿用图片设置。'
+  else if (!note && !info.directMode) note = '无法识别模式开关，请进入所有媒体并检查侧栏。'
   else if (!note && (!info.editor || !info.submit || !info.count)) note = '请切换到“所有媒体”，检查图片生成设置。'
   $('notice').textContent = note
   $('notice').hidden = !note

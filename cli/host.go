@@ -135,7 +135,7 @@ func serve(listener net.Listener, in io.Reader, out io.Writer) error {
 			raw, err := readFrame(c, 128<<10)
 			var req Request
 			if err != nil || json.Unmarshal(raw, &req) != nil || req.ID == "" ||
-				(req.Method != "status" && req.Method != "generate" && req.Method != "disconnect") {
+				(req.Method != "status" && req.Method != "prepare" && req.Method != "generate" && req.Method != "disconnect") {
 				c.Close()
 				continue
 			}
@@ -154,6 +154,8 @@ func serve(listener net.Listener, in io.Reader, out io.Writer) error {
 			d := deadline
 			if req.Method == "status" {
 				d = 10 * time.Second
+			} else if req.Method == "prepare" {
+				d = 30 * time.Second
 			}
 			c.SetDeadline(time.Now().Add(d))
 			timeout = time.After(d)

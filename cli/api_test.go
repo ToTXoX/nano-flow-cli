@@ -114,3 +114,37 @@ func TestAPICheckSettings(t *testing.T) {
 		t.Fatal("extra image")
 	}
 }
+
+func TestGenerationSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		count                   float64
+		draft, canceled, wantOK bool
+		wantCalls               string
+	}{
+		{"agent", 1, false, false, true, "status,prepare"},
+		{"restored batch", 2, false, false, false, "status,prepare"},
+		{"draft", 1, true, false, false, "status"},
+		{"canceled", 1, false, true, false, "status"},
+		{"already direct", 1, false, false, true, "status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			var calls []string
+			got, model, err := generationSettings(ctx, imageRequest{Ratio: "16:9"}, func(args []string) (map[string]any, error) {
+				calls = append(calls, args[0])
+				if args[0] == "status" && tc.name != "already direct" {
+					return map[string]any{"canPrepare": true, "directMode": false, "draft": tc.draft}, nil
+				}
+				return map[string]any{"directMode": true, "editor": true, "submit": true, "draft": false, "count": tc.count, "settings": "Nano Banana 3 crop_16_9 x1"}, nil
+			})
+			if (err == nil) != tc.wantOK || strings.Join(calls, ",") != tc.wantCalls || tc.wantOK && (got == "" || model != "gemini-nano-banana-3") {
+				t.Fatal(calls, got, model, err)
+			}
+		})
+	}
+}

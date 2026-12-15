@@ -30,6 +30,26 @@ func TestProtocol(t *testing.T) {
 	if err != nil || string(ready) != `{"ready":true}` {
 		t.Fatal(err, string(ready))
 	}
+	p, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetDeadline(time.Now().Add(3 * time.Second))
+	prepare := Request{ID: "prep", Method: "prepare"}
+	if err = sendJSON(p, prepare); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := readFrame(rx, 1000)
+	if err != nil || !bytes.Contains(frame, []byte("prepare")) {
+		t.Fatal(err, string(frame))
+	}
+	if err = sendJSON(tx, Reply{ID: prepare.ID, Status: json.RawMessage(`{"directMode":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := receive(p, prepare, "", nil); err != nil || status["directMode"] != true {
+		t.Fatal(status, err)
+	}
 	dial := func(id string) net.Conn {
 		c, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
 		if err != nil {

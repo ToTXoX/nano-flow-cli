@@ -18,6 +18,7 @@ const usage = `Nano Flow · local Google Flow image generation
   flow doctor --json          Check ready, code and action before generation
   flow capabilities --json    Discover commands, formats and API offline
   flow status                 Read the connected project's settings
+  flow prepare --json         Switch to direct image mode without generating
   flow generate "prompt" [-o result.png]
   flow api [--port 8765] [--copy-key]   Start the API and optionally copy its local key
   flow api info [--port 8765] [--json]  Show API settings and the current model
@@ -46,6 +47,8 @@ func failure(command string, err error) map[string]any {
 			e.code, e.action = "INSTALL_FAILED", "CHECK_INSTALLATION"
 		case "uninstall":
 			e.code, e.action = "UNINSTALL_FAILED", "CHECK_INSTALLATION"
+		case "prepare":
+			e.code, e.action = "PREPARE_FAILED", "CHECK_SETTINGS"
 		case "status":
 			e.code, e.action = "STATUS_FAILED", "RUN_DOCTOR"
 		}
@@ -65,7 +68,7 @@ func capabilities() map[string]any {
 	}
 	return map[string]any{
 		"version": version, "os": runtime.GOOS, "arch": runtime.GOARCH,
-		"commands":  []string{"setup", "uninstall", "doctor", "capabilities", "status", "generate", "api", "install"},
+		"commands":  []string{"setup", "uninstall", "doctor", "capabilities", "status", "prepare", "generate", "api", "install"},
 		"extension": map[string]any{"id": strings.Split(origin, "/")[2], "compatibleVersions": []string{"0.6.x", "0.7.x"}, "transport": "nativeMessaging"},
 		"generate": map[string]any{"usage": `flow generate "prompt" [-o file.png]`, "flags": []string{"-o", "--output"},
 			"format": "png", "countFromPage": true, "maxCount": 4, "maxPromptLength": 10000, "autoRetry": false},
@@ -127,7 +130,7 @@ func diagnose(hosts map[string]string, status map[string]any, err error) map[str
 	if connected {
 		out["extensionDetected"] = true
 		out["extensionVersion"] = status["version"]
-		for _, k := range []string{"project", "settings", "count", "busy", "draft", "autoSubmit", "directMode", "editor", "submit"} {
+		for _, k := range []string{"project", "settings", "count", "busy", "draft", "autoSubmit", "directMode", "canPrepare", "editor", "submit"} {
 			out[k] = status[k]
 		}
 	}
@@ -149,9 +152,11 @@ func diagnose(hosts map[string]string, status map[string]any, err error) map[str
 		set("VERSION_MISMATCH", "UPDATE_EXTENSION", "请加载 0.6.x 或 0.7.x 版扩展，刷新项目并重新连接。")
 	case status["draft"] == true:
 		set("DRAFT_PRESENT", "RESOLVE_DRAFT", "提示框中有草稿或参考素材，请先处理。")
+	case status["canPrepare"] == true:
+		set("MODE_SWITCH_REQUIRED", "PREPARE_IMAGE", "生成前会自动切换到直接生图模式。可用 flow prepare --json 提前切换并查看图片设置。")
 	case status["directMode"] != true || status["editor"] != true || status["submit"] != true || status["draft"] != false ||
 		strings.TrimSpace(settings) == "" || count < 1 || count > 4 || float64(int(count)) != count:
-		set("SETTINGS_UNAVAILABLE", "CHECK_SETTINGS", "请进入所有媒体，收起侧栏、关闭智能体，核对图片模式和张数。")
+		set("SETTINGS_UNAVAILABLE", "CHECK_SETTINGS", "请进入所有媒体，检查模式开关、提示框和图片张数。")
 	default:
 		out["ready"] = true
 		set("READY", "NONE", "已连接，请按当前网页设置核对项目和张数。")

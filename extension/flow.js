@@ -15,21 +15,47 @@
   const setting = () => one('button.settings-trigger-button')
   const submit = () => one('button.generate-icon-button[type="submit"]')
   const editor = () => one(editorSelector)
-  const direct = () => !!one('flow-agent-mode-switch button[aria-pressed="false"]') && !!setting()
+  const modeSwitch = () => one('flow-agent-mode-switch button[aria-pressed]')
+  const direct = () => modeSwitch()?.getAttribute('aria-pressed') === 'false' && !!setting()
+  const imageModel = () => /Nano Banana|\bImagen\b/i.test(text(setting()))
+  const label = el => clean(el.getAttribute('aria-label') || el.getAttribute('title') || text(el))
+  const enabled = el => el && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
   const media = () => [...document.querySelectorAll(tileSelector)]
   const hasDraft = el => !!text(el) || !!el?.querySelector('img,[contenteditable="false"]')
   let job
 
+  // Only close the agent header. Other dialogs and library panels also use "Close".
+  function sidebarClose() {
+    const buttons = all('button')
+    const history = buttons.filter(b => /^(打开会话历史记录|Open (?:chat|conversation|session) history)$/i.test(label(b)))
+    if (history.length !== 1) return null
+    for (let header = history[0].parentElement; header && header !== document.body; header = header.parentElement) {
+      if (header.querySelector(editorSelector)) return null
+      const controls = buttons.filter(b => header.contains(b))
+      if (!controls.some(b => /^(智能体设置|(?:Flow )?Agent settings)$/i.test(label(b)))) continue
+      const close = controls.filter(b => /^(关闭|Close)$/i.test(label(b)))
+      if (close.length) return close.length === 1 ? close[0] : null
+    }
+    return null
+  }
+
   function status() {
+    const field = editor()
+    const isDirect = direct()
+    const toggle = modeSwitch()
+    const draft = hasDraft(field)
+    const switchable = toggle ? toggle.getAttribute('aria-pressed') === 'true' && enabled(toggle) : enabled(sidebarClose())
+    const canPrepare = field && !draft && (isDirect ? !imageModel() && enabled(setting()) && submit() : switchable)
     return {
       connected: true,
       autoSubmit: true,
       version: chrome.runtime.getManifest().version,
       project: document.title,
-      directMode: direct(),
-      editor: !!editor(),
+      directMode: isDirect,
+      canPrepare: !!canPrepare,
+      editor: !!field,
       submit: !!submit(),
-      draft: hasDraft(editor()),
+      draft,
       settings: text(setting()),
       count: count(),
       visibleImages: media().filter(visible).length,
@@ -68,22 +94,65 @@
     return Number(text(setting()).match(/[x×]\s*([1-4])\s*$/i)?.[1] || 0)
   }
 
-  async function checkImageMode() {
-    // Known image-only models have an unambiguous label on the closed trigger.
-    if (/Nano Banana|\bImagen\b/i.test(text(setting()))) return
-    const image = () => all('.cdk-overlay-container button[role="radio"]')
-      .find(el => /(?:图片|images?)$/i.test(text(el)))
-    if (!image()) setting().click()
+  function checkEmpty() {
+    checkProject()
+    const field = editor()
+    if (!field || (direct() && !submit())) throw new Error('请打开 Flow 项目的所有媒体页面，确保只有一个提示框。')
+    if (hasDraft(field)) throw new Error('提示框中已有内容，请先处理草稿。')
+  }
+
+  async function prepareImage(allowSwitch = true) {
+    checkEmpty()
+    if (!direct() && !allowSwitch) throw new Error('API 预检后生成设置已变化，未提交。')
+    if (!modeSwitch()) {
+      const close = sidebarClose()
+      if (!enabled(close)) throw new Error('无法确认智能体侧栏，请收起侧栏后再试。')
+      close.click()
+      await waitFor(() => modeSwitch() && editor() && (!direct() || submit()) && !sidebarClose(),
+        4000, '未能收起智能体侧栏，未提交。')
+      checkEmpty()
+    }
+    const toggle = modeSwitch()
+    if (allowSwitch && toggle?.getAttribute('aria-pressed') === 'true' && enabled(toggle)) {
+      toggle.click()
+      await waitFor(() => direct() && editor() && submit(), 5000, '未能关闭 Flow 智能体，未提交。')
+      checkEmpty()
+    }
+    if (!direct()) throw new Error('无法确认直接生图模式，请检查 Flow 智能体开关。')
+    if (imageModel()) {
+      await waitFor(() => direct() && imageModel() && count(), 3500, '图片设置未就绪，未提交。')
+      checkEmpty()
+      return
+    }
+
+    // Use the settings radio group, never the media library's Images filter.
+    const image = () => {
+      const radios = all('.cdk-overlay-container button[role="radio"]')
+        .filter(el => /(?:图片|images?)$/i.test(label(el)))
+      return radios.length === 1 ? radios[0] : null
+    }
+    if (!image() && enabled(setting())) setting().click()
     try {
       const radio = await waitFor(image, 4000, '无法确认图片模式，请检查设置菜单。')
-      if (radio.getAttribute('aria-checked') !== 'true') throw new Error('请在 Flow 设置中选择图片模式。')
+      if (radio.getAttribute('aria-checked') !== 'true') {
+        checkEmpty()
+        if (!allowSwitch || !direct() || !enabled(radio) || radio.getAttribute('aria-checked') !== 'false')
+          throw new Error('无法安全切换到图片模式，未提交。')
+        radio.click()
+        await waitFor(() => direct() && (imageModel() || image()?.getAttribute('aria-checked') === 'true'),
+          4000, '未能切换到图片模式，未提交。')
+      }
     } finally {
-      image()?.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true
-      }))
-      if (image()) document.querySelector('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')?.click()
+      if (!job.signal.aborted && project() === job.key) {
+        image()?.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true
+        }))
+        if (image()) one('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')?.click()
+      }
     }
-    await waitFor(() => !image(), 3500, '请先关闭设置菜单。')
+    await waitFor(() => !image() && direct() && editor() && submit() && count() &&
+      !/\bVeo\b|视频|\bvideo\b/i.test(text(setting())), 3500, '图片设置未就绪，未提交。')
+    checkEmpty()
   }
 
   async function png(img) {
@@ -211,10 +280,7 @@
 
   async function generate(prompt, send, expectedSettings) {
     if (typeof prompt !== 'string' || !clean(prompt) || prompt.length > 10000) throw new Error('请检查提示词。')
-    if (!direct()) throw new Error('请收起侧栏、关闭 Flow 智能体并切到图片模式。')
-    if (!editor() || !submit()) throw new Error('请打开 Flow 项目的所有媒体页面。')
-    if (hasDraft(editor())) throw new Error('提示框中已有内容，请先处理草稿。')
-    await checkImageMode()
+    await prepareImage(!expectedSettings)
     const expected = count()
     const settings = text(setting())
     if (expectedSettings && settings !== expectedSettings) throw new Error('API 预检后生成设置已变化，未提交。')
@@ -309,10 +375,17 @@
       }
       if (port.name !== project()) return send({ error: '项目已切换，请重新绑定。' })
       if (msg.method === 'status') return send({ status: status() })
-      if (msg.method !== 'generate' || job) return send({ error: '已有任务执行中，未重复提交。' })
+      if (!['generate', 'prepare'].includes(msg.method) || job) return send({ error: '已有任务执行中，未重复提交。' })
       job = { id: msg.id, key: port.name, signal: controller.signal }
       try {
-        await generate(msg.prompt, send, msg.expectedSettings)
+        if (msg.method === 'prepare') {
+          await prepareImage()
+          checkEmpty()
+          if (!direct() || !count()) throw new Error('图片设置已变化，请检查项目。')
+          send({ status: { ...status(), busy: false } })
+        } else {
+          await generate(msg.prompt, send, msg.expectedSettings)
+        }
       } catch (err) {
         send({ error: err.message + (job.submitted ? ' 请先检查项目再决定是否重试。' : '') })
       } finally {

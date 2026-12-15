@@ -26,7 +26,7 @@ func TestDoctor(t *testing.T) {
 	}{
 		{"version", "0.6.0", "READY"}, {"count", float64(2), "READY"},
 		{"version", "0.5.0", "VERSION_MISMATCH"}, {"autoSubmit", false, "VERSION_MISMATCH"},
-		{"draft", true, "DRAFT_PRESENT"}, {"busy", true, "BUSY"}, {"count", float64(0), "SETTINGS_UNAVAILABLE"},
+		{"canPrepare", true, "MODE_SWITCH_REQUIRED"}, {"draft", true, "DRAFT_PRESENT"}, {"busy", true, "BUSY"}, {"count", float64(0), "SETTINGS_UNAVAILABLE"},
 		{"count", float64(5), "SETTINGS_UNAVAILABLE"}, {"directMode", false, "SETTINGS_UNAVAILABLE"},
 		{"editor", false, "SETTINGS_UNAVAILABLE"}, {"submit", false, "SETTINGS_UNAVAILABLE"},
 	} {
