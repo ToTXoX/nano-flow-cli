@@ -77,8 +77,8 @@ jobs:
       - name: Verify archive and run packaged CLI offline
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/verify_package.py packages
 
-  draft:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -89,12 +89,16 @@ jobs:
         with:
           name: nano-flow-packages
           path: packages
-      - name: Attach verified packages to a draft release
+      - name: Publish verified packages to GitHub Releases
         working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes --title "Nano Flow $GITHUB_REF_NAME" \
+            --verify-tag --generate-notes --title "Nano Flow $GITHUB_REF_NAME" \
             nano-flow-*.zip nano-flow-*.tar.gz release.json SHA256SUMS
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease,assets | jq -e '
+              .isDraft == false and .isPrerelease == false and
+              (.assets | length == 5 and all(.state == "uploaded"))'

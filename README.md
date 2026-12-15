@@ -4,7 +4,7 @@
 
 ## 交给 Agent 安装
 
-把下面这段话发给能在本机执行命令的 Agent。v0.7 开发版尚未发布时，请同时提供本地构建的压缩包。可用版本以 [GitHub Releases](https://github.com/ToTXoX/nano-flow-cli/releases) 为准。
+把下面这段话发给能在本机执行命令的 Agent。安装包见 [最新正式版](https://github.com/ToTXoX/nano-flow-cli/releases/latest)，Agent 可以直接读取 [最新版本清单](https://github.com/ToTXoX/nano-flow-cli/releases/latest/download/release.json)。
 
 > 帮我安装 Nano Flow，仓库是 https://github.com/ToTXoX/nano-flow-cli 。按 README 检查已有安装，使用我提供的完整安装包或校验过的匹配发行包。运行 setup 和 doctor，告诉我还需要在浏览器做什么。只检查连接，先不要生图。
 
@@ -22,7 +22,7 @@
 
 ### 自己安装
 
-完整解压，Windows 双击 `Setup.cmd`，Mac 双击 `Setup.command`，然后按上面的第 3 步连接。安装成功后会自动打开固定扩展目录。Mac 构建仅通过交叉编译，尚未签名、公证或实机验证，系统可能阻止直接打开。Windows Edge 已实测自动生成，v0.7 安装和连接检查可独立于生图执行。
+完整解压，Windows 双击 `Setup.cmd`，Mac 双击 `Setup.command`，然后按上面的第 3 步连接。安装成功后会自动打开固定扩展目录。Mac 两种架构均已通过 GitHub Actions 离线测试，尚未签名、公证或验证浏览器生图，系统可能阻止直接打开。Windows Edge 已实测自动生成，v0.7 安装和连接检查可独立于生图执行。
 
 首次安装请从固定目录加载扩展。以前从别处加载过的用户请先检查加载位置，切换到新目录后再删除旧副本。重复安装可以修复缺失的文件。更新后在浏览器重载扩展并刷新项目，重新打开连接。旧命令 `flow install` 仍只注册当前程序路径，移动该程序后需重新注册。
 
@@ -153,7 +153,7 @@ node examples/nano-banana.mjs "白色背景上的一只纸船"
 [GitHub Actions 工作流](.github/workflows/release.yml) 复用同一份打包脚本。普通分支提交不会触发发布，生成的压缩包无需提交到 Git。
 
 - **试构建**。在 Actions → Build Nano Flow → Run workflow 选择分支。完成后从 Artifacts 下载 `nano-flow-packages`，内含三个安装包、`release.json` 和 `SHA256SUMS`。手动运行不会创建 Release。
-- **准备发布**。让 `cli/agent.go` 中的版本和 `extension/manifest.json` 保持一致，推送对应的 `vX.Y.Z` 标签。工作流检查版本、测试扩展并交叉编译。Windows x64、Mac Apple Silicon 和 Mac Intel 分别执行 Go 测试，核对压缩包并离线运行对应的 CLI。全部通过后，工作流将同一批文件附到 GitHub Release 草稿，维护者审核后手动发布。测试不会启动浏览器或消耗生成额度。
+- **自动发布**。让 `cli/agent.go` 中的版本和 `extension/manifest.json` 保持一致，先推送版本提交，再单独推送对应的 `vX.Y.Z` 标签。工作流检查版本、测试扩展并交叉编译。Windows x64、Mac Apple Silicon 和 Mac Intel 分别执行 Go 测试，核对压缩包并离线运行对应的 CLI。全部通过后，工作流自动公开发布 GitHub Release，并检查三个安装包、`release.json` 和 `SHA256SUMS` 的上传状态。测试不会启动浏览器或消耗生成额度。
 
 ### 本地复现
 
