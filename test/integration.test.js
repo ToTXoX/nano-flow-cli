@@ -89,15 +89,20 @@ async function fixture(t) {
   w.HTMLElement.prototype.getClientRects = () => [{}]
   t.after(() => w.close())
   const state = { doc, field, submits: 0, captured: [] }
-  function tile(id, label) {
-    const tile = doc.createElement('flow-grid-tile-container')
+  function tile(id, label, tile = doc.createElement('flow-grid-tile-container'), loaded = true) {
     tile.setAttribute('aria-label', label)
     tile.innerHTML = '<flow-image-tile><img data-media-id="' + id + '" src="/asb/' + id + '"></flow-image-tile>'
     const img = tile.querySelector('img')
-    Object.defineProperties(img, { naturalWidth: { value: 1344 }, naturalHeight: { value: 756 }, complete: { value: true } })
+    Object.defineProperties(img, { naturalWidth: { value: 1344 }, naturalHeight: { value: 756 }, complete: { value: loaded, configurable: true } })
     doc.body.append(tile)
+    return tile
   }
-  tile('old', prompt)
+  state.tile = tile
+  state.old = tile('old', prompt)
+  state.expire = () => {
+    // Skip the result deadline after the click acknowledgement has been processed.
+    w.setTimeout(() => { w.Date.now = () => Date.now() + 180000 }, 50)
+  }
   w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage: img => state.captured.push(img.dataset.mediaId) })
   w.HTMLCanvasElement.prototype.toBlob = cb => cb(new w.Blob(['sample']))
   doc.execCommand = (_, __, text) => {
@@ -114,6 +119,7 @@ async function fixture(t) {
     const label = field.textContent
     field.textContent = ''
     submit.disabled = true
+    if (state.onSubmit) return state.onSubmit(label)
     tile('wrong', '其他')
     tile('one', label)
     tile('two', label)
@@ -172,6 +178,7 @@ async function fixture(t) {
     await host.onMessage.emit({ id: 'test', method, prompt, ...options })
     return host.messages.at(-1)
   }
+  state.messages = host.messages
   state.port = connection
   return state
 }
@@ -183,6 +190,155 @@ test('respects count and filters old and unrelated tiles', async t => {
   assert.deepEqual(f.captured, ['one','two'])
   assert.equal(f.submits, 1)
   assert.deepEqual(f.calls, ['attach', 'mousePressed', 'mouseReleased', 'detach'])
+})
+
+const single = 'Nano Banana 3 crop_16_9 x1'
+async function apiFixture(t) {
+  const f = await fixture(t)
+  f.doc.querySelector('.settings-trigger-button').textContent = single
+  f.generate = (input = prompt) => f.call('generate', { prompt: input, expectedSettings: single })
+  return f
+}
+
+test('API returns a new image despite title formatting and a late history load', async t => {
+  const f = await apiFixture(t)
+  const title = 'Manga sketch of banana'
+  f.onAttach = () => f.tile('late-history', title)
+  f.onSubmit = () => {
+    f.old.remove()
+    f.tile('old', title)
+    f.tile('new', title)
+  }
+  assert.equal((await f.generate('manga sketch of banana.')).done, true)
+  assert.deepEqual(f.captured, ['new'])
+  assert.equal(f.messages.find(m => m.index === 1).data, Buffer.from('sample').toString('base64'))
+  assert.equal(f.submits, 1)
+})
+
+test('tracks a prompt placeholder through title rewrite, remount and final load', async t => {
+  const f = await apiFixture(t)
+  f.onSubmit = label => {
+    const card = f.doc.createElement('flow-grid-tile-container')
+    card.setAttribute('aria-label', label)
+    f.doc.body.append(card)
+    setTimeout(() => {
+      f.tile('result', 'rewritten', card, false)
+      setTimeout(() => {
+        card.remove()
+        const img = f.tile('result', '', undefined, false).querySelector('img')
+        setTimeout(() => {
+          Object.defineProperty(img, 'complete', { value: true })
+          img.dispatchEvent(new f.doc.defaultView.Event('load'))
+        }, 10)
+      }, 10)
+    }, 10)
+  }
+  assert.equal((await f.generate()).done, true)
+  assert.deepEqual(f.captured, ['result'])
+})
+
+test('empty x1 project accepts a sole new image after Flow replaces the whole title', async t => {
+  const f = await apiFixture(t)
+  f.old.remove()
+  f.onSubmit = () => f.tile('banana', 'Manga sketch of banana')
+  assert.equal((await f.generate('Draw a banana in manga style')).done, true)
+  assert.deepEqual(f.captured, ['banana'])
+})
+
+test('empty project does not pick the first of two staggered new images', async t => {
+  const f = await apiFixture(t)
+  f.old.remove()
+  f.onSubmit = () => {
+    f.tile('other', 'changed')
+    setTimeout(() => f.tile('another', 'changed again'), 20)
+    f.expire()
+  }
+  assert.match((await f.generate()).error, /无法确认属于本次提交/)
+  assert.deepEqual(f.captured, [])
+})
+
+test('a new progress card can complete without a matching title', async t => {
+  const f = await apiFixture(t)
+  f.old.remove()
+  f.onSubmit = () => {
+    const card = f.doc.createElement('flow-grid-tile-container')
+    card.innerHTML = '<div role="progressbar"></div>'
+    f.doc.body.append(card)
+    setTimeout(() => f.tile('result', 'Flow generated title', card), 10)
+  }
+  assert.equal((await f.generate()).done, true)
+  assert.deepEqual(f.captured, ['result'])
+})
+
+test('refuses ambiguous progress results and ignores an existing pending card', async t => {
+  const f = await apiFixture(t)
+  f.old.innerHTML = '<progress></progress>'
+  f.onSubmit = label => {
+    f.tile('previous-job', label, f.old)
+    for (const id of ['one', 'two']) {
+      const card = f.doc.createElement('flow-grid-tile-container')
+      card.setAttribute('aria-busy', 'true')
+      f.doc.body.append(card)
+      setTimeout(() => {
+        card.removeAttribute('aria-busy')
+        f.tile(id, 'other', card)
+      }, 10)
+    }
+    f.expire()
+  }
+  assert.match((await f.generate()).error, /无法确认属于本次提交/)
+  assert.deepEqual(f.captured, [])
+  assert.equal(f.submits, 1)
+})
+
+test('an unrelated new image alone does not qualify as a result', async t => {
+  const f = await apiFixture(t)
+  f.onSubmit = () => {
+    f.tile('other', prompt + ' in another project')
+    f.expire()
+  }
+  assert.match((await f.generate()).error, /无法确认属于本次提交/)
+  assert.deepEqual(f.captured, [])
+})
+
+test('waits for the busy preview to finish and follows its ID across card replacement', async t => {
+  const f = await apiFixture(t)
+  let preview = true
+  f.onSubmit = () => {
+    const card = f.tile('stable', 'preview')
+    card.setAttribute('aria-busy', 'true')
+    setTimeout(() => {
+      card.remove()
+      preview = false
+      f.tile('stable', 'generated title')
+    }, 25)
+  }
+  assert.equal((await f.generate()).done, true)
+  assert.equal(preview, false)
+  assert.deepEqual(f.captured, ['stable'])
+})
+
+test('a repeated media ID is never returned twice for a multi-image job', async t => {
+  const f = await fixture(t)
+  f.onSubmit = label => {
+    f.tile('first', label)
+    f.tile('first', label)
+    f.tile('second', label)
+  }
+  assert.equal((await f.call()).done, true)
+  assert.deepEqual(f.captured, ['first', 'second'])
+})
+
+test('project switch during PNG encoding prevents returning any pixels', async t => {
+  const f = await apiFixture(t)
+  const w = f.doc.defaultView
+  f.onSubmit = label => f.tile('new', label)
+  w.HTMLCanvasElement.prototype.toBlob = cb => {
+    w.history.pushState({}, '', '/project/another')
+    cb(new w.Blob(['sample']))
+  }
+  assert.match((await f.generate()).error, /项目已变更/)
+  assert.equal(f.messages.some(m => m.data || m.done), false)
 })
 
 test('draft and agent mode are left untouched', async t => {

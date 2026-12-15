@@ -1,7 +1,8 @@
 // Runs in the extension's isolated world on flow.google.com.
 (() => {
   const editorSelector = 'flow-rich-text-editor .ProseMirror[role="textbox"][contenteditable="true"]'
-  const tileSelector = 'flow-grid-tile-container flow-image-tile img[data-media-id]'
+  const cardSelector = 'flow-grid-tile-container'
+  const tileSelector = cardSelector + ' flow-image-tile img[data-media-id]'
   const visible = el => !!el?.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
   const all = selector => [...document.querySelectorAll(selector)].filter(visible)
   const one = selector => {
@@ -36,16 +37,31 @@
     }
   }
 
+  function checkProject() {
+    job.signal.throwIfAborted()
+    if (project() !== job.key) throw new Error('Flow 项目已变更，停止执行。')
+  }
+
   async function waitFor(check, timeout, message) {
     const end = Date.now() + timeout
     do {
-      job.signal.throwIfAborted()
-      if (project() !== job.key) throw new Error('Flow 项目已变更，停止执行。')
+      checkProject()
       const result = check()
       if (result) return result
-      await new Promise(resolve => setTimeout(resolve, 250))
+      // DOM and load events can wake us even when background timers are throttled.
+      await new Promise(resolve => {
+        const wake = () => {
+          clearTimeout(timer)
+          job.wake = null
+          job.signal.removeEventListener('abort', wake)
+          resolve()
+        }
+        const timer = setTimeout(wake, 250)
+        job.wake = wake
+        job.signal.addEventListener('abort', wake, { once: true })
+      })
     } while (Date.now() < end)
-    throw new Error(message)
+    throw new Error(typeof message === 'function' ? message() : message)
   }
 
   function count() {
@@ -89,6 +105,110 @@
     })
   }
 
+  function titleKey(value) {
+    const title = clean(value).normalize('NFC')
+    return title.replace(/[.!?。！？]+$/u, '').trim().toLowerCase() || title
+  }
+  const alerts = () => all('[role="alert"],mat-snack-bar-container').map(text)
+
+  // Take the baseline at the final measurement, after the debugger has attached.
+  function watchResults(prompt, expected) {
+    const initial = new Set(document.querySelectorAll(cardSelector))
+    const cardID = card => card.querySelector('flow-image-tile img[data-media-id]')?.dataset.mediaId ||
+      card.dataset.mediaId || card.querySelector('flow-image-tile')?.dataset.mediaId
+    const known = new Set(media().map(img => img.dataset.mediaId))
+    for (const card of initial) {
+      const id = cardID(card)
+      if (id) known.add(id)
+    }
+    const busy = card => card.matches('[aria-busy="true"]') ||
+      !!card.querySelector('[role="progressbar"],progress,[aria-busy="true"]')
+    const before = new Set(alerts())
+    const key = titleKey(prompt)
+    const pending = new Map()
+    const matched = new Set()
+    const inferred = new Set()
+    const seen = new Set()
+    const sent = new Set()
+    const acceptUntil = Date.now() + 15000
+    let singleSince = 0
+
+    function scan() {
+      const cards = document.querySelectorAll(cardSelector)
+      for (const card of cards) {
+        if (initial.has(card)) continue
+        const id = cardID(card)
+        if (known.has(id)) {
+          pending.delete(card)
+          continue
+        }
+        const same = titleKey(card.getAttribute('aria-label')) === key
+        // Follow a pending card to its first ID only. Flow may then replace the
+        // entire element or rewrite its title while the image is still loading.
+        if (same) pending.set(card, matched)
+        else if (!pending.has(card) && Date.now() <= acceptUntil && busy(card)) pending.set(card, inferred)
+        if (!id) continue
+        seen.add(id)
+        pending.get(card)?.add(id)
+        pending.delete(card)
+      }
+      // Empty x1 projects have no history to confuse with a sole new result.
+      // Wait briefly for competing cards before relying on that signal alone.
+      if (!initial.size && expected === 1 && cards.length === 1 && seen.size === 1 && visible(cards[0]))
+        singleSince ||= Date.now()
+      else singleSince = 0
+      job.wake?.()
+    }
+
+    function eligible(id) {
+      if (sent.has(id) || known.has(id)) return false
+      if (matched.has(id)) return true
+      // Count unfinished cards too: the first of two simultaneous results
+      // must not win merely because its pixels loaded first.
+      if (seen.size !== expected || pending.size || !seen.has(id)) return false
+      const field = editor()
+      if (!field || hasDraft(field)) return false
+      return inferred.has(id) || (singleSince && Date.now() - singleSince >= 1000)
+    }
+
+    function next() {
+      if (alerts().some(s => !before.has(s) && /失败|出错|无法|不足|error|failed|blocked/i.test(s)))
+        throw new Error('Flow 提示生成失败。')
+      if (matched.size > expected) throw new Error('匹配的新图片超过预期张数，无法确认归属。')
+      for (const img of media()) {
+        const id = img.dataset.mediaId
+        const card = img.closest(cardSelector)
+        if (!eligible(id) || initial.has(card)) continue
+        if (img.loading === 'lazy') img.loading = 'eager'
+        if (!busy(card) && img.complete && img.naturalWidth && img.naturalHeight) return img
+      }
+    }
+
+    const observer = new MutationObserver(scan)
+    observer.observe(document.body, {
+      subtree: true, childList: true,
+      attributeFilter: ['data-media-id', 'aria-label', 'aria-busy', 'role', 'src']
+    })
+    document.addEventListener('load', scan, true)
+    return {
+      accepted: () => (editor() && !hasDraft(editor())) || matched.size || [...pending.values()].includes(matched),
+      next,
+      confirm(id) {
+        if (!eligible(id) || matched.size > expected) throw new Error('图片归属已变化，停止回传。')
+        sent.add(id)
+      },
+      timeout: () => {
+        if ([...seen].some(eligible)) return '新图片尚未加载完成，请将 Flow 项目页切到前台。'
+        if (seen.size > sent.size) return '检测到新图片，但无法确认属于本次提交。'
+        return '未等到全部新图片。'
+      },
+      stop() {
+        observer.disconnect()
+        document.removeEventListener('load', scan, true)
+      }
+    }
+  }
+
   async function generate(prompt, send, expectedSettings) {
     if (typeof prompt !== 'string' || !clean(prompt) || prompt.length > 10000) throw new Error('请检查提示词。')
     if (!direct()) throw new Error('请收起侧栏、关闭 Flow 智能体并切到图片模式。')
@@ -118,12 +238,9 @@
     if (!direct() || editor() !== field || text(setting()) !== settings || job.key !== project())
       throw new Error('生成设置已变化，未提交。')
 
-    const known = new Set(media().map(img => img.dataset.mediaId))
-    const alerts = () => all('[role="alert"],mat-snack-bar-container').map(text)
-    const before = new Set(alerts())
     job.signal.throwIfAborted()
     if (document.activeElement !== field || !button.isConnected) throw new Error('编辑器焦点已变化，未提交。')
-    job.measure = () => {
+    const measure = () => {
       job.signal.throwIfAborted()
       if (project() !== job.key || !direct() || text(setting()) !== settings ||
           field !== editor() || document.activeElement !== field || text(field) !== clean(prompt) ||
@@ -135,27 +252,24 @@
       if (!button.contains(document.elementFromPoint(x, y))) throw new Error('生成按钮被遮挡，请检查页面。')
       return { x, y }
     }
-    job.measure()
+    measure()
+    job.measure = () => {
+      const point = measure()
+      job.results = watchResults(prompt, expected)
+      return point
+    }
     send({ submit: true })
     const reply = await waitFor(() => job.clickResult, 10000, '自动点击超时。')
     if (reply.error) throw new Error(reply.error)
-    await waitFor(() => (editor() && !text(editor())) || all('flow-grid-tile-container')
-      .some(tile => clean(tile.getAttribute('aria-label')) === clean(prompt) &&
-        !known.has(tile.querySelector('img')?.dataset.mediaId)), 15000, '网页未确认提交。')
+    const results = job.results
+    await waitFor(results.accepted, 15000, '网页未确认提交。')
     const deadline = Date.now() + 150000
     for (let index = 1; index <= expected; index++) {
-      const img = await waitFor(() => {
-        if (alerts().some(s => !before.has(s) && /失败|出错|无法|不足|error|failed|blocked/i.test(s)))
-          throw new Error('Flow 提示生成失败。')
-        return media().find(el => {
-          const id = el.dataset.mediaId
-          const label = el.closest('flow-grid-tile-container').getAttribute('aria-label')
-          return id && !known.has(id) && clean(label) === clean(prompt) && el.complete && el.naturalWidth > 0
-        })
-      }, deadline - Date.now(), '未等到所有匹配的新图片。')
-      known.add(img.dataset.mediaId)
+      const img = await waitFor(results.next, deadline - Date.now(), results.timeout)
+      const id = img.dataset.mediaId
       const data = await png(img)
-      job.signal.throwIfAborted()
+      checkProject()
+      results.confirm(id)
       send({ index, count: expected, data })
     }
     send({ done: true, count: expected })
@@ -187,7 +301,10 @@
         if (!controller.signal.aborted) port.postMessage({ id: msg.id, ...fields })
       }
       if (msg.method === 'clicked') {
-        if (job && job.id === msg.id && job.signal === controller.signal) job.clickResult = msg
+        if (job && job.id === msg.id && job.signal === controller.signal) {
+          job.clickResult = msg
+          job.wake?.()
+        }
         return
       }
       if (port.name !== project()) return send({ error: '项目已切换，请重新绑定。' })
@@ -199,6 +316,7 @@
       } catch (err) {
         send({ error: err.message + (job.submitted ? ' 请先检查项目再决定是否重试。' : '') })
       } finally {
+        job.results?.stop()
         job = null
       }
     })
