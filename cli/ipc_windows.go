@@ -21,7 +21,7 @@ func pipeInfo() (string, string, error) {
 		return "", "", err
 	}
 	sid := user.User.Sid.String()
-	return `\\.\pipe\flow-cli-` + sid, sid, nil
+	return `\\.\pipe\nano-flow-bridge-` + sid, sid, nil
 }
 func listenIPC() (net.Listener, error) {
 	name, sid, err := pipeInfo()
@@ -33,10 +33,14 @@ func listenIPC() (net.Listener, error) {
 		InputBufferSize:    65536, OutputBufferSize: 65536,
 	})
 }
-func dialIPC() (net.Conn, error) {
+func dialIPC() (net.Conn, error) { return dialClient(false) }
+func dialClient(legacy bool) (net.Conn, error) {
 	name, _, err := pipeInfo()
 	if err != nil {
 		return nil, err
+	}
+	if legacy {
+		name = strings.Replace(name, "nano-flow-bridge-", "flow-cli-", 1)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -48,24 +52,6 @@ var settingsKey registry.Key = registry.CURRENT_USER
 var browserKeys = map[string]string{
 	"edge":   `Software\Microsoft\Edge\NativeMessagingHosts\` + hostName,
 	"chrome": `Software\Google\Chrome\NativeMessagingHosts\` + hostName,
-}
-
-func registeredHosts() map[string]string {
-	found := map[string]string{}
-	for name, sub := range browserKeys {
-		key, err := registry.OpenKey(settingsKey, sub, registry.QUERY_VALUE)
-		if err != nil {
-			continue
-		}
-		file, _, err := key.GetStringValue("")
-		key.Close()
-		if err == nil && filepath.IsAbs(file) {
-			if host := readHost(file); host != "" {
-				found[name] = host
-			}
-		}
-	}
-	return found
 }
 
 func installRoot() (string, error) {
@@ -122,27 +108,4 @@ func notifyPathChange() {
 		const hwndBroadcast, wmSettingChange, abortIfHung = 0xffff, 0x001a, 2
 		send.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(env)), abortIfHung, 1000, 0)
 	}
-}
-
-func register(manifest []byte) error {
-	root, err := os.UserConfigDir()
-	if err != nil {
-		return err
-	}
-	file := filepath.Join(root, "FlowCLI", hostName+".json")
-	if err := writeManifest(file, manifest); err != nil {
-		return err
-	}
-	for _, sub := range browserKeys {
-		key, _, err := registry.CreateKey(settingsKey, sub, registry.SET_VALUE)
-		if err != nil {
-			return err
-		}
-		err = key.SetStringValue("", file)
-		key.Close()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

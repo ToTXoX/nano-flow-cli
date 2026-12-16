@@ -7,3 +7,4 @@ cli/flow
 cli/flow.exe
 *.log
 .env
+extension/pair.json

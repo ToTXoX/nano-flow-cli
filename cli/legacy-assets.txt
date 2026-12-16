@@ -1,0 +1,5 @@
+extension/harbor.svg
+extension/icons/boat.svg
+extension/popup.css
+extension/popup.html
+extension/popup.js

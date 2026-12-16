@@ -1,5 +1,5 @@
-// Runs in the extension's isolated world on flow.google.com.
-(() => {
+// One isolated world per Flow document. Only the Go driver can request a click.
+const createFlowDriver = (origin, key) => {
   const editorSelector = 'flow-rich-text-editor .ProseMirror[role="textbox"][contenteditable="true"]'
   const cardSelector = 'flow-grid-tile-container'
   const tileSelector = cardSelector + ' flow-image-tile img[data-media-id]'
@@ -11,7 +11,7 @@
   }
   const clean = value => (value || '').replace(/\s+/g, ' ').trim()
   const text = el => clean(el?.innerText ?? el?.textContent)
-  const project = () => location.pathname.match(/^\/((?:u\/\d+\/)?project\/[\w-]+)\/?$/)?.[1]
+  const project = () => location.origin === origin && location.pathname.match(/^\/((?:u\/\d+\/)?project\/[\w-]+)\/?$/)?.[1]
   const setting = () => one('button.settings-trigger-button')
   const submit = () => one('button.generate-icon-button[type="submit"]')
   const editor = () => one(editorSelector)
@@ -52,7 +52,6 @@
       connected: true,
       autoSubmit: true,
       originalImages: true,
-      version: chrome.runtime.getManifest().version,
       project: document.title,
       directMode: isDirect,
       canPrepare: !!canPrepare,
@@ -332,7 +331,7 @@
   }
   const alerts = () => all('[role="alert"],mat-snack-bar-container').map(text)
 
-  // Take the baseline at the final measurement, after the debugger has attached.
+  // Take the baseline at the final measurement before the trusted click.
   function watchResults(prompt, expected, sources) {
     const initial = new Set(document.querySelectorAll(cardSelector))
     const cardID = card => card.querySelector('flow-image-tile img[data-media-id]')?.dataset.mediaId ||
@@ -498,58 +497,66 @@
     send({ done: true, count: expected })
   }
 
-  chrome.runtime.onMessage.addListener((msg, sender, respond) => {
-    if (sender.id !== chrome.runtime.id) return
-    if (msg.method === 'inspect') {
-      if (project() && project() === msg.key) respond(status())
-      return
-    }
-    if (msg.method !== 'measure' || !job?.measure || msg.id !== job.id) return
+  // Yield one reply at a time, including the final pre-click checkpoint.
+  const queue = []
+  let waiting
+  function send(message) {
+    if (!waiting) return queue.push(message)
+    const resolve = waiting
+    waiting = null
+    resolve(message)
+  }
+  function next() {
+    if (queue.length) return Promise.resolve(queue.shift())
+    return new Promise(resolve => { waiting = resolve })
+  }
+  async function run(msg) {
     try {
-      const point = job.measure()
-      job.measure = null
-      job.submitted = true
-      respond(point)
+      if (msg.method === 'prepare') {
+        await prepareImage()
+        checkEmpty()
+        if (!direct() || !count()) throw new Error('图片设置已变化，请检查项目。')
+        send({ status: { ...status(), busy: false } })
+      } else {
+        await generate(msg, send)
+      }
     } catch (err) {
-      respond({ error: err.message })
+      send({ error: err.message + (job.submitted ? ' 请先检查项目再决定是否重试。' : '') })
+    } finally {
+      job.results?.stop()
+      job = null
     }
-  })
-
-  chrome.runtime.onConnect.addListener(port => {
-    if (port.sender?.id !== chrome.runtime.id || !project() || port.name !== project()) return port.disconnect()
-    const controller = new AbortController()
-    port.onDisconnect.addListener(() => controller.abort())
-    port.onMessage.addListener(async msg => {
-      const send = fields => {
-        if (!controller.signal.aborted) port.postMessage({ id: msg.id, ...fields })
-      }
-      if (msg.method === 'clicked') {
-        if (job && job.id === msg.id && job.signal === controller.signal) {
-          job.clickResult = msg
-          job.wake?.()
-        }
-        return
-      }
-      if (port.name !== project()) return send({ error: '项目已切换，请重新绑定。' })
-      if (msg.method === 'status') return send({ status: status() })
-      if (!['generate', 'generateWithOptions', 'prepare'].includes(msg.method) || job) return send({ error: '已有任务执行中，未重复提交。' })
-      job = { id: msg.id, key: port.name, signal: controller.signal }
+  }
+  return {
+    begin(msg) {
+      if (project() !== key) return { error: '项目已切换，请重新绑定。' }
+      if (job || waiting || queue.length) return { error: '已有任务执行中，未重复提交。' }
+      if (msg.method === 'status') return { status: status() }
+      if (!['generate', 'generateWithOptions', 'prepare'].includes(msg.method)) return { error: '请求无效。' }
+      const controller = new AbortController()
+      job = { id: msg.id, key, controller, signal: controller.signal }
+      void run(msg)
+      return next()
+    },
+    measure(id) {
+      if (!job?.measure || id !== job.id) return { error: '无法确认生成请求。' }
       try {
-        if (msg.method === 'prepare') {
-          await prepareImage()
-          checkEmpty()
-          if (!direct() || !count()) throw new Error('图片设置已变化，请检查项目。')
-          send({ status: { ...status(), busy: false } })
-        } else {
-          await generate(msg, send)
-        }
+        const measure = job.measure
+        job.measure = null
+        const point = measure()
+        job.submitted = true
+        return point
       } catch (err) {
-        send({ error: err.message + (job.submitted ? ' 请先检查项目再决定是否重试。' : '') })
-      } finally {
-        job.results?.stop()
-        job = null
+        return { error: err.message }
       }
-    })
-    port.postMessage({ ready: true })
-  })
-})()
+    },
+    clicked(id, error) {
+      if (!job || id !== job.id || job.clickResult) return { error: '点击确认已过期。' }
+      job.clickResult = { error }
+      job.wake?.()
+      return next()
+    },
+    next,
+    cancel() { job?.controller.abort() }
+  }
+}

@@ -12,6 +12,9 @@ import (
 // Redirect every registry operation to a fresh, single-test subtree.
 func isolatedHome(t *testing.T) {
 	t.Helper()
+	oldDisconnect := disconnectLegacy
+	disconnectLegacy = noConnection
+	t.Cleanup(func() { disconnectLegacy = oldDisconnect })
 	home := t.TempDir()
 	t.Setenv("APPDATA", filepath.Join(home, "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "Local"))
@@ -87,7 +90,7 @@ func TestWindowsRegistration(t *testing.T) {
 	if out, err := setupFrom(stableExe(root), disconnected); err != nil || out["pathStatus"] != "present" {
 		t.Fatal(out, err)
 	}
-	if len(registeredHosts()) != 2 {
-		t.Fatal("host depends on extraction directory")
+	if len(registeredHosts()) != 0 {
+		t.Fatal("unexpected legacy host")
 	}
 }

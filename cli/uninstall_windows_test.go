@@ -22,7 +22,7 @@ func TestWindowsUninstallPreservesSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := installFixture(t)
-	entry, err := registry.OpenKey(settingsKey, browserKeys["edge"], registry.ALL_ACCESS)
+	entry, _, err := registry.CreateKey(settingsKey, browserKeys["edge"], registry.ALL_ACCESS)
 	if err != nil {
 		t.Fatal(err)
 	}

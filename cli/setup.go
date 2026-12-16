@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,6 +21,19 @@ var windowsUninstall string
 
 //go:embed Uninstall.command
 var macUninstall string
+
+//go:embed Console.cmd
+var windowsConsole string
+
+//go:embed Console.command
+var macConsole string
+
+func consoleLauncher() (string, []byte) {
+	if runtime.GOOS == "windows" {
+		return "Console.cmd", []byte(strings.ReplaceAll(strings.ReplaceAll(windowsConsole, "\r\n", "\n"), "\n", "\r\n"))
+	}
+	return "Console.command", []byte(strings.ReplaceAll(macConsole, "\r\n", "\n"))
+}
 
 func uninstallLauncher() (string, []byte) {
 	if runtime.GOOS == "windows" {
@@ -45,7 +57,8 @@ func programName() string {
 func stableExe(root string) string { return filepath.Join(root, "bin", programName()) }
 func locations(root string) map[string]any {
 	launcher, _ := uninstallLauncher()
-	return map[string]any{"executablePath": stableExe(root), "extensionPath": filepath.Join(root, "extension"),
+	web, _ := consoleLauncher()
+	return map[string]any{"executablePath": stableExe(root), "consolePath": filepath.Join(root, web), "extensionPath": filepath.Join(root, "extension"),
 		"skillPath": filepath.Join(root, "skills", "nano-flow"), "uninstallPath": filepath.Join(root, launcher)}
 }
 func managed(root string) bool {
@@ -99,10 +112,6 @@ func loadAssets(src string) (map[string][]byte, error) {
 	}
 	if assetHash != "" && fmt.Sprintf("%x", h.Sum(nil)) != assetHash {
 		return nil, errors.New("安装包资源校验失败，请重新下载")
-	}
-	var m struct{ Version string }
-	if json.Unmarshal(assets["extension/manifest.json"], &m) != nil || m.Version != version {
-		return nil, fmt.Errorf("请使用同一版本 (%s) 的 CLI 和扩展", version)
 	}
 	return assets, nil
 }
@@ -174,24 +183,25 @@ func deploy(root, exe string) (string, error) {
 			}
 		}
 	}
-	// Use a versioned host so a browser holding the previous exe open
-	// doesn't prevent installation of a new entry point.
-	host := filepath.Join("versions", version, programName())
-	for _, name := range append(strings.Fields(assetList), host, "bin/"+programName()) {
+	for _, name := range append(strings.Fields(assetList), "bin/"+programName()) {
 		if err = ensureDirectory(root, filepath.Dir(name)); err != nil {
 			return "", err
 		}
+	}
+	pair, err := pairAssetData(root)
+	if err != nil {
+		return "", err
+	}
+	assets[pairAsset] = pair
+	// A running Windows API can lock the installed executable. Fail before
+	// replacing the browser scripts in that case.
+	if err = replaceFile(stableExe(root), binary, 0700); err != nil {
+		return "", fmt.Errorf("无法更新客户端，请先退出旧控制台并停止旧 API 服务：%w", err)
 	}
 	for name, data := range assets {
 		if err = replaceFile(filepath.Join(root, name), data, 0600); err != nil {
 			return "", err
 		}
-	}
-	if err = replaceFile(filepath.Join(root, host), binary, 0700); err != nil {
-		return "", err
-	}
-	if err = replaceFile(stableExe(root), binary, 0700); err != nil {
-		return "", err
 	}
 	launcher, script := uninstallLauncher()
 	if err = replaceFile(filepath.Join(root, launcher), script, 0700); err != nil {
@@ -200,16 +210,21 @@ func deploy(root, exe string) (string, error) {
 	for name, data := range assets {
 		record.Files[filepath.FromSlash(name)] = checksum(data)
 	}
+	web, webScript := consoleLauncher()
+	if err = replaceFile(filepath.Join(root, web), webScript, 0700); err != nil {
+		return "", err
+	}
+	record.Files[web] = checksum(webScript)
+	record.Version = version
 	record.Files[launcher] = checksum(script)
-	record.Files[host] = checksum(binary)
-	record.Files[filepath.Join("bin", programName())] = record.Files[host]
+	record.Files[filepath.Join("bin", programName())] = checksum(binary)
 	if err = record.save(root); err != nil {
 		return "", err
 	}
 	if err = replaceFile(filepath.Join(root, ".nano-flow"), []byte(owner), 0600); err != nil {
 		return "", err
 	}
-	return filepath.Join(root, host), nil
+	return stableExe(root), nil
 }
 
 func configurePath(out map[string]any, root, existing string, add func(string) (string, error)) {
@@ -264,18 +279,21 @@ func setupFrom(exe string, probe func() (map[string]any, error)) (map[string]any
 	if status["busy"] == true || (errors.As(err, &ce) && ce.code == "BUSY") {
 		return nil, &commandError{"BUSY", "WAIT", "none", busyMessage, nil}
 	}
-	host, err := deploy(root, exe)
+	if status["connected"] == true || errors.As(err, &ce) && ce.code != "FLOW_NOT_CONNECTED" {
+		return nil, issue("CLIENT_RUNNING", "STOP", "更新前请先运行 flow stop 并停止 API 服务。")
+	}
+	if _, err = deploy(root, exe); err != nil {
+		return nil, err
+	}
+	removed, err := unregister(root, disconnectLegacy)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = registerExecutable(host); err != nil {
+	if err = retireLegacy(root); err != nil {
 		return nil, err
 	}
 	out := doctor(probe())
-	hosts := out["hosts"].(map[string]string)
-	if hosts["edge"] != host || hosts["chrome"] != host {
-		return nil, errors.New("宿主注册校验失败")
-	}
+	out["legacyHostRemoved"] = removed
 	configurePath(out, root, existing, addUserPath)
 	if out["pathStatus"] == "added" {
 		record, err := readReceipt(root)

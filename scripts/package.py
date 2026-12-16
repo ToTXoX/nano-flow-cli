@@ -1,5 +1,4 @@
 """Build the three standalone Nano Flow bundles from a fixed file list."""
-import base64
 import gzip
 import hashlib
 import io
@@ -22,13 +21,15 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-start "" explorer.exe "%LOCALAPPDATA%\NanoFlow\extension"
-pause
+set "FLOW=%LOCALAPPDATA%\NanoFlow\bin\flow.exe"
+"%FLOW%" web
+if errorlevel 1 pause
 """
 MAC = """#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 ./flow setup || exit 1
-open "$HOME/Library/Application Support/NanoFlow/extension"
+flow="$HOME/Library/Application Support/NanoFlow/bin/flow"
+exec "$flow" web
 """
 
 
@@ -50,22 +51,17 @@ def archive(path, files):
                 for name, data in files.items():
                     info = tarfile.TarInfo(name)
                     info.size = len(data)
-                    info.mode = 0o755 if name in ("flow", "Setup.command", "Uninstall.command") else 0o644
+                    info.mode = 0o755 if name in ("flow", "Setup.command", "Console.command", "Uninstall.command") else 0o644
                     tar.addfile(info, io.BytesIO(data))
 
 
 def main():
     assets = {name: (ROOT / name).read_bytes() for name in (CLI / "assets.txt").read_text().split()}
+    version = re.search(r'^const version = "([0-9]+\.[0-9]+\.[0-9]+)"$',
+                        (CLI / "agent.go").read_text(encoding="utf8"), re.MULTILINE).group(1)
     manifest = json.loads(assets["extension/manifest.json"])
-    version = manifest["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("Invalid version")
-    if f'const version = "{version}"' not in (CLI / "agent.go").read_text(encoding="utf8"):
-        raise ValueError("CLI and extension versions differ")
-    key = base64.b64decode(manifest["key"], validate=True)
-    extension_id = "".join(chr(97 + int(n, 16)) for n in digest(key)[:32])
-    if f"chrome-extension://{extension_id}/" not in (CLI / "host.go").read_text(encoding="utf8"):
-        raise ValueError("Native host and extension IDs differ")
+    if manifest["version"] != version or "extension/pair.json" in assets:
+        raise ValueError("Extension version mismatch or local pairing data found")
     pin = digest("".join(f"{digest(data)}  {name}\n" for name, data in assets.items()).encode())
     docs = {name: (ROOT / name).read_bytes() for name in (
         "README.md", "examples/nano_banana.py", "examples/nano-banana.mjs")}
@@ -78,8 +74,11 @@ def main():
             exe = "flow.exe" if win else "flow"
             entry = "Setup.cmd" if win else "Setup.command"
             uninstaller = "Uninstall.cmd" if win else "Uninstall.command"
+            console = "Console.cmd" if win else "Console.command"
+            web_script = (CLI / console).read_text(encoding="utf8")
             uninstall_script = (CLI / uninstaller).read_text(encoding="utf8")
             if win:
+                web_script = web_script.replace("\n", "\r\n")
                 uninstall_script = uninstall_script.replace("\n", "\r\n")
             program = Path(temp) / exe
             subprocess.run(
@@ -90,16 +89,14 @@ def main():
             suffix = "windows-amd64.zip" if win else f"macos-{arch}.tar.gz"
             filename = f"nano-flow-{version}-{suffix}"
             file = out / filename
-            archive(file, {exe: program.read_bytes(), entry: launcher.encode(),
-                           uninstaller: uninstall_script.encode(), **assets, **docs})
+            archive(file, {exe: program.read_bytes(), entry: launcher.encode("utf-8"),
+                           uninstaller: uninstall_script.encode(), console: web_script.encode(), **assets, **docs})
             items.append(dict(os=system, arch=arch, file=filename, sha256=digest(file.read_bytes()),
-                              executable=exe, launcher=entry, setupArgs=["setup", "--json"],
+                              executable=exe, launcher=entry, console=console, setupArgs=["setup", "--json"],
                               uninstaller=uninstaller, uninstallArgs=["uninstall", "--json"]))
             if win:
                 (ROOT / "flow.exe").write_bytes(program.read_bytes())
             print(filename, flush=True)
-    archive(ROOT / "flow-browser.zip", {
-        name.removeprefix("extension/"): val for name, val in assets.items() if name.startswith("extension/")})
     release = dict(schemaVersion=1, version=version, artifacts=items)
     (out / "release.json").write_bytes((json.dumps(release, indent=2) + "\n").encode())
     (out / "SHA256SUMS").write_bytes("".join(f"{i['sha256']}  {i['file']}\n" for i in items).encode())

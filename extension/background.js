@@ -7,15 +7,6 @@ function project(url) {
   const route = projectRoute(url)
   return route?.detail ? undefined : route?.key
 }
-let binding
-let lastError = ''
-
-function badge(text, title) {
-  chrome.action.setBadgeText({ text })
-  chrome.action.setBadgeBackgroundColor({ color: text === 'ON' ? '#11724d' : '#b45309' })
-  chrome.action.setTitle({ title })
-}
-
 // A generation permits exactly one click. Neither coordinates nor debugger
 // commands come from the native client. Measure after the infobar resizes Flow.
 async function clickGenerate(current, task) {
@@ -44,7 +35,7 @@ async function clickGenerate(current, task) {
       x: point.x, y: point.y, button: 'left', clickCount: 1, type, buttons
     })
     await mouse('mousePressed', 1)
-    if (!active()) return
+    await checkProject()
     await mouse('mouseReleased', 0)
   } catch (err) {
     error = '自动点击失败，请检查项目及浏览器调试权限。' + err.message
@@ -53,234 +44,157 @@ async function clickGenerate(current, task) {
   }
   if (active()) {
     try { page.postMessage({ method: 'clicked', id: task.id, error }) }
-    catch { lostPage(current, page) }
+    catch { finish(current, { error: interrupted }) }
   }
 }
 
-// Keep the native port for the lifetime of the switch. A page port belongs
-// only to the current project homepage and may be replaced many times.
-function updateBadge(s) {
-  if (s.paused) badge('Ⅱ', 'Flow CLI · 返回项目主页后自动恢复')
-  else if (s.pageReady && s.hostReady) badge('ON', 'Flow CLI · 已连接')
-  else badge('…', 'Flow CLI · 正在连接项目')
+const interrupted = '项目页连接中断，生成可能已提交。请检查项目，避免重复生成。'
+const version = chrome.runtime.getManifest().version
+const browser = /Edg\//.test(navigator.userAgent) ? 'edge' : 'chrome'
+let socket, binding, retry, attempts = 0, connecting = false
+
+function badge(text, title) {
+  chrome.action.setBadgeText({ text })
+  chrome.action.setBadgeBackgroundColor({ color: text === 'ON' ? '#11724d' : '#b45309' })
+  chrome.action.setTitle({ title: 'Nano Flow · ' + title })
 }
 
-function cancelRetry(s) {
-  clearTimeout(s.retry)
-  s.retry = null
-}
-
-function finishRequest(s) {
-  clearTimeout(s.task?.timer)
-  s.task = null
-}
-
-function dropPage(s) {
-  const page = s.page
-  s.page = null
-  s.pageReady = false
-  clearTimeout(s.handshake)
-  page?.disconnect()
-  // The host has a single pending request. Release it immediately, including
-  // status and prepare, rather than letting its timeout kill the native port.
-  if (s.task) {
-    const { id, generate } = s.task
-    finishRequest(s)
-    const error = generate ? '项目页连接中断，生成可能已提交。请先检查项目，避免重复生成。' : '项目页连接中断，请等待主页恢复。'
-    s.host.postMessage({ id, error })
-  }
-}
-
-function stop(reason) {
-  lastError = reason || ''
-  const old = binding
+function finish(current, result) {
+  if (binding !== current) return
   binding = undefined
-  if (old) {
-    cancelRetry(old)
-    finishRequest(old)
-    dropPage(old)
-    old.host.disconnect()
+  clearTimeout(current.timer)
+  current.page?.disconnect()
+  if (result && current.ws.readyState === WebSocket.OPEN) {
+    current.ws.send(JSON.stringify({ ...result, id: current.task.id }))
   }
-  badge(reason ? '!' : '', reason || 'Flow CLI · 未连接')
 }
 
-function retryPage(s) {
-  if (binding !== s || s.paused || s.retry != null || s.page) return
-  updateBadge(s)
-  const retry = s.retry = setTimeout(async () => {
-    const tab = await chrome.tabs.get(s.tabId).catch(() => null)
-    // Navigation or an explicit OFF may have invalidated this lookup.
-    if (binding !== s || s.retry !== retry) return
-    s.retry = null
-    if (!tab) return stop()
-    syncPage(s, tab)
-  }, Math.min(5000, 250 * 2 ** Math.min(s.attempt++, 5)))
-}
-
-function lostPage(s, page) {
-  if (binding !== s || s.page !== page) return
-  dropPage(s)
-  retryPage(s)
-}
-
-function syncPage(s, tab) {
-  const route = projectRoute(tab.url)
-  if (route?.key !== s.key) return stop()
-  cancelRetry(s)
-  s.paused = route.detail
-  if (s.paused || tab.discarded) {
-    dropPage(s)
-    return updateBadge(s)
-  }
-  if (s.page) return
-  if (tab.status === 'loading' || tab.pendingUrl) return retryPage(s)
-  updateBadge(s)
-  let page
+async function dispatch(ws, msg) {
+  if (ws !== socket || !msg.id || !['status','prepare','generate','generateWithOptions'].includes(msg.method)) return
+  if (binding) return ws.send(JSON.stringify({ id: msg.id, error: '已有任务执行中。' }))
+  const generate = msg.method.startsWith('generate')
+  const current = binding = { ws, task: { id: msg.id, generate } }
+  const fail = (code, error) => finish(current, { code, error })
+  const lost = () => fail('PAGE_NOT_READY', generate ? interrupted : '页面正在恢复。首次加载扩展后请刷新 Flow 项目页。')
+  current.timer = setTimeout(lost, generate ? 205000 : msg.method === 'prepare' ? 26000 : 8000)
   try {
-    page = chrome.tabs.connect(s.tabId, { frameId: 0, name: s.key })
-  } catch {
-    return retryPage(s)
-  }
-  s.page = page
-  s.handshake = setTimeout(() => lostPage(s, page), 5000)
-  page.onDisconnect.addListener(() => {
-    // A reload may temporarily leave the tab without a content script.
-    void chrome.runtime.lastError
-    lostPage(s, page)
-  })
-  page.onMessage.addListener(msg => {
-    if (binding !== s || s.page !== page) return
-    if (msg.ready) {
-      clearTimeout(s.handshake)
-      s.attempt = 0
-      s.pageReady = true
-      return updateBadge(s)
+    if (!msg.expectedProject && msg.method !== 'status') return fail('BIND_REQUIRED', '请先绑定项目。')
+    const tabs = await chrome.tabs.query({ url: 'https://flow.google.com/*' })
+    if (binding !== current) return
+    const candidates = tabs.filter(t => !t.incognito && projectRoute(t.url) &&
+      (!msg.expectedProject || projectRoute(t.url).key === msg.expectedProject))
+    const homes = candidates.filter(t => project(t.url))
+    if (homes.length > 1) return fail('MULTIPLE_PROJECTS', '检测到多个项目主页，请只保留一个目标主页。')
+    if (!homes.length) {
+      if (candidates.length) return fail('PROJECT_DETAIL', '正在查看图片，返回原项目主页后自动恢复。')
+      if (msg.expectedProject) return fail('PROJECT_CHANGED', '请重新打开原项目，或先断开连接再切换项目。')
+      return fail('PROJECT_REQUIRED', '请在所选浏览器中打开一个 Flow 项目主页。')
     }
-    const task = s.task
-    if (!task || task.id !== msg.id) return
-    if (msg.submit) {
-      if (task.generate && !task.started) {
-        task.started = true
-        return clickGenerate(s, task)
+    const tab = homes[0]
+    if (tab.discarded || tab.frozen || tab.pendingUrl || tab.status === 'loading') {
+      return fail('PAGE_NOT_READY', '请切回 Flow 项目页并等待加载完成。')
+    }
+    current.tabId = tab.id
+    current.key = project(tab.url)
+    const page = current.page = chrome.tabs.connect(tab.id, { name: 'nano-flow', frameId: 0 })
+    page.onDisconnect.addListener(() => { void chrome.runtime.lastError; lost() })
+    page.onMessage.addListener(reply => {
+      if (binding !== current || reply.id !== msg.id) return
+      if (reply.submit) {
+        if (generate && !current.task.started) {
+          current.task.started = true
+          void clickGenerate(current, current.task)
+        }
+        return
       }
-      return
-    }
-    if (msg.done || msg.error || msg.status) finishRequest(s)
-    s.host.postMessage(msg)
-  })
+      if (reply.error || reply.done || reply.status) return finish(current, reply)
+      if (generate && reply.original && current.task.started) ws.send(JSON.stringify(reply))
+    })
+    page.postMessage({ ...msg, expectedProject: current.key })
+  } catch { lost() }
 }
 
-function connect(tab) {
-  if (binding) return
-  lastError = ''
-  const key = project(tab.url)
-  if (!key) return stop('请在 Google Flow 项目主页点击')
-  const host = chrome.runtime.connectNative('com.googleflow.bridge')
-  const current = binding = { tabId: tab.id, key, host, attempt: 0 }
-  syncPage(current, tab)
-  host.onDisconnect.addListener(() => {
-    const error = chrome.runtime.lastError
-    if (binding !== current) return
-    if (current.hostReady) {
-      return stop(current.task?.generate
-        ? '本机宿主已退出，请先核对生成结果，再重新开启连接。'
-        : '本机宿主已退出，请在项目主页重新开启连接。')
+function hex(bytes) {
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+const randomID = () => hex(crypto.getRandomValues(new Uint8Array(16)))
+const encode = text => new TextEncoder().encode(text)
+
+async function connect() {
+  if (socket || connecting) return
+  clearTimeout(retry)
+  connecting = true
+  try {
+    const secret = await (await fetch(chrome.runtime.getURL('pair.json'), { cache: 'no-store' })).json()
+    if (!/^[a-f0-9]{64}$/.test(secret)) throw Error()
+    const key = await crypto.subtle.importKey('raw', encode(secret), {name:'HMAC', hash:'SHA-256'}, false, ['sign'])
+    const sign = async text => hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encode(text))))
+    let { profile } = await chrome.storage.local.get('profile')
+    if (!profile) {
+      profile = randomID()
+      await chrome.storage.local.set({ profile })
     }
-    stop('请运行 flow install 并检查其他浏览器是否已连接。' + (error?.message || ''))
-  })
-  // Frames arrive in order on a single native port. Never forward a partial request.
-  let chunks
-  host.onMessage.addListener(msg => {
-    if (binding !== current) return
-    if (msg.ready) {
-      current.hostReady = true
-      return updateBadge(current)
-    }
-    if (msg.method === 'requestChunk') {
-      if (msg.index === 0 && !chunks) chunks = { id: msg.id, parts: [], size: 0, page: current.pageReady && current.page }
-      if (!chunks || chunks.id !== msg.id || msg.index !== chunks.parts.length ||
-          typeof msg.data !== 'string' || !msg.data || (chunks.size += msg.data.length) > 18 * 1024 * 1024)
-        return stop('图片传输不完整，请重新连接')
-      chunks.parts.push(msg.data)
-      if (!msg.last) return
+    const nonce = randomID()
+    const ws = socket = new WebSocket('ws://127.0.0.1:8768/bridge')
+    let phase = 'challenge', lastSeen = Date.now(), heartbeat
+    const timeout = setTimeout(() => ws.close(), 8000)
+    ws.onopen = () => ws.send(JSON.stringify({ browser, profile, version, nonce }))
+    ws.onmessage = async event => {
+      if (socket !== ws) return
       try {
-        msg = JSON.parse(chunks.parts.join(''))
-        if (msg.id !== chunks.id || msg.method !== 'generateWithOptions') throw new Error()
-      } catch {
-        return stop('图片传输失败，请重新连接')
-      }
-      const samePage = chunks.page && chunks.page === current.page
-      chunks = null
-      if (!samePage) return host.postMessage({ id: msg.id, error: '传图期间项目页连接变化，未提交。' })
-    } else if (chunks) return stop('图片传输中断，请重新连接')
-    if (current.task) return host.postMessage({ id: msg.id, error: '已有任务执行中。' })
-    const page = current.page
-    if (!current.pageReady) {
-      const reason = current.paused ? '正在查看图片，返回项目主页后自动恢复。' : '正在重新连接项目主页，请稍后再试。'
-      if (msg.method === 'status') {
-        return host.postMessage({ id: msg.id, status: {
-          connected: true, ready: false, paused: current.paused, reason,
-          version: chrome.runtime.getManifest().version, originalImages: true, autoSubmit: true
-        } })
-      }
-      return host.postMessage({ id: msg.id, error: reason })
+        const msg = JSON.parse(event.data)
+        if (phase === 'challenge') {
+          phase = 'verifying'
+          const session = [browser, profile, nonce, msg.nonce, version].join(':')
+          if (!/^[a-f0-9]{24}$/.test(msg.nonce) || msg.proof !== await sign('server:' + session)) return ws.close()
+          const proof = await sign('extension:' + session)
+          phase = 'waiting'
+          ws.send(JSON.stringify({ proof }))
+          return
+        }
+        if (phase === 'waiting' && msg.ready) {
+          phase = 'ready'
+          clearTimeout(timeout)
+          attempts = 0
+          badge('ON', '已连接本机客户端')
+          heartbeat = setInterval(() => {
+            if (Date.now() - lastSeen > 45000) return ws.close()
+            if (ws.readyState === WebSocket.OPEN) ws.send('ping')
+          }, 18000)
+          return
+        }
+        if (phase !== 'ready') return ws.close()
+        lastSeen = Date.now()
+        if (!msg.pong) await dispatch(ws, msg)
+      } catch { ws.close() }
     }
-    // Leave time to reply before the native host's 10/30/210 second limits.
-    const generate = msg.method === 'generate' || msg.method === 'generateWithOptions'
-    const timeout = generate ? 205000 : msg.method === 'prepare' ? 28000 : 8000
-    const task = current.task = { id: msg.id, generate }
-    task.timer = setTimeout(() => {
-      if (current.task === task) lostPage(current, page)
-    }, timeout)
-    try {
-      return page.postMessage(msg)
-    } catch {
-      lostPage(current, page)
+    ws.onclose = () => {
+      clearInterval(heartbeat)
+      clearTimeout(timeout)
+      if (socket !== ws) return
+      socket = undefined
+      if (binding?.ws === ws) finish(binding)
+      badge('', '等待本机客户端')
+      retry = setTimeout(connect, Math.min(8000, 500 * 2 ** Math.min(4, attempts++)))
     }
-  })
-}
-
-// Only the bundled popup can control the switch. Read settings independently
-// of the native request queue, so opening the popup never interrupts a job.
-async function panel(msg) {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  const key = project(tab?.url)
-  if (msg.action === 'connect' && key && tab.id === msg.tabId && key === msg.key) connect(tab)
-  if (msg.action === 'disconnect' && binding && binding.tabId === msg.tabId && binding.key === msg.key) stop()
-  const session = binding
-  const target = session || { tabId: tab?.id, key }
-  const { tabId } = target
-  if (msg.action === 'focus' && session && session.tabId === msg.tabId && session.key === msg.key) {
-    const bound = await chrome.tabs.get(tabId)
-    if (binding === session && projectRoute(bound.url)?.key === session.key) {
-      await chrome.windows.update(bound.windowId, { focused: true })
-      await chrome.tabs.update(tabId, { active: true })
-    }
-  }
-  let info
-  if (target.key && (!session || session.pageReady)) {
-    info = await chrome.tabs.sendMessage(tabId, { method: 'inspect', key: target.key }, { frameId: 0 }).catch(() => null)
-  }
-  return {
-    tabId, key: target.key, info, error: lastError,
-    connected: !!session, ready: !!(session?.hostReady && session.pageReady),
-    paused: !!session?.paused, busy: !!session?.task?.generate
+  } catch {
+    badge('!', '请加载安装后的扩展目录，并检查客户端版本')
+  } finally {
+    connecting = false
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html') || msg.type !== 'panel') return
-  panel(msg).then(respond, () => respond({ error: '无法读取标签页，请重新打开扩展。' }))
-  return true
-})
-
-chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
-  const s = binding
-  if (s?.tabId !== tabId) return
-  if (change.url != null || change.status === 'complete' || change.discarded != null) {
-    syncPage(s, { ...tab, url: change.url ?? tab?.url })
+// Alarms and tab events can wake a suspended MV3 worker. Never replay a task.
+chrome.runtime.onStartup.addListener(connect)
+chrome.runtime.onInstalled.addListener(connect)
+chrome.action.onClicked.addListener(connect)
+chrome.alarms.onAlarm.addListener(a => { if (a.name === 'reconnect') void connect() })
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if (binding?.tabId === id && (change.status === 'loading' || (change.url && project(change.url) !== binding.key))) {
+    finish(binding, { code: 'PAGE_NOT_READY', error: binding.task.generate ? interrupted : '请等待项目主页恢复。' })
   }
+  if (!socket && change.status === 'complete' && project(tab.url)) void connect()
 })
-chrome.tabs.onRemoved.addListener(tabId => {
-  if (binding?.tabId === tabId) stop()
-})
+chrome.alarms.create('reconnect', { periodInMinutes: 0.5 })
+void connect()

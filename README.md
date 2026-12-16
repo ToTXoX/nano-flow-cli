@@ -1,6 +1,38 @@
 # Nano Flow
 
-让本机 Agent 用你登录的 Google Flow 项目生图，返回 Flow 原图。Windows x64、macOS Apple Silicon 和 Intel 各有独立包。只需要 Chrome 或 Edge 以及包内的程序和扩展，无需 MCP、Node.js 或常驻 HTTP 服务。
+让本机 Agent 调用已登录的 Chrome 或 Edge 中的 Google Flow 项目，自动生图并返回原图。v0.8.2 包含轻量扩展、本机客户端、网页控制台和兼容 API。无需 MCP、Node.js、独立浏览器或远程调试端口。
+
+## 第一次使用
+
+1. 解压完整安装包。Windows 双击 `Setup.cmd`，Mac 双击 `Setup.command`。安装器会打开网页控制台。
+2. 点击控制台的「连接指南」，复制**安装后的扩展目录**。在 Chrome 打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`。启用开发者模式，点击「加载解压缩的扩展」，选择刚复制的目录。安装器会在这个目录生成配对文件，不能直接加载压缩包内的扩展。
+3. 在已登录的浏览器中打开一个 [Google Flow](https://flow.google.com/) 项目主页。已有页面需刷新一次。进入「所有媒体」，使用控制台或 API 时选择图片模型和 **x1**。
+4. 在控制台点击「连接项目」。两款浏览器都启用扩展时可从下拉菜单选择。核对项目和图片设置后即可生成并下载原图。
+
+首次绑定后，后台客户端会记住浏览器配置和项目。扩展图标上的 ON 仅表示已连接本机客户端，项目是否就绪以控制台为准。无需每次点击扩展。使用完可点「断开连接」清除绑定。
+
+### 打开控制台
+
+以后双击安装目录或解压包中的 `Console.cmd`（Windows）或 `Console.command`（Mac），也可运行 `flow web`。默认打开 [本机控制台](http://127.0.0.1:8766/)。默认端口被占用时会选择空闲的本机端口。可用 `flow web --port 8876 --no-open` 指定地址端口并取消自动打开。保持启动终端运行。
+
+- 网页支持提示词、图片比例、最多四张参考图和原图下载。生成记录只保留当前标签页最近八张网页生图结果，刷新前请下载。
+- 在「API 服务」中启动、停止独立的本机接口，复制地址、密钥和模型 ID。密钥沿用启动控制台时的 `FLOW_API_KEY`，未设置时每次开启 API 都会新建临时密钥。外部启动的接口只能查看状态，其密钥和启停仍由原终端管理。用「端口设置」可以另选空闲端口。
+- 关闭网页不会结束后台服务。在右上角「使用帮助」中点击「退出控制台」或在终端按 Ctrl+C，会一并停止控制台自身启动的 API。要结束项目连接，请先点击「断开连接」，浏览器和标签页都会保留。
+
+### 只使用命令行
+
+也可以在解压目录运行以下命令。Windows PowerShell 请把 `flow` 换成 `.\flow.exe`，macOS 用 `./flow`。
+
+```sh
+flow setup
+# 加载 setup 输出的扩展目录并打开项目后继续
+flow start
+flow doctor --json
+```
+
+使用 `flow start --browser edge` 或 `flow start --browser chrome` 明确指定浏览器。如果只有一份扩展在线，直接执行 `flow start` 即可。使用期间保持浏览器和项目标签页打开。切换项目时先运行 `flow stop`，再选择项目并重新连接。
+
+**从 0.7 升级**。等任务结束，停止旧 API，关闭旧版纸船开关并移除旧扩展，再运行新版安装程序。升级会清理受管理的旧宿主注册和校验一致的旧文件。加载新扩展目录后刷新项目页。旧 API 需要用新版程序重启。使用过远程调试预览版的用户可以关闭浏览器的远程调试设置。
 
 ## 交给 Agent 安装
 
@@ -9,8 +41,8 @@
 > 帮我安装 Nano Flow，仓库是 https://github.com/ToTXoX/nano-flow-cli 。按 README 检查已有安装，使用我提供的完整安装包或校验过的匹配发行包。运行 setup 和 doctor，告诉我还需要在浏览器做什么。只检查连接，先不要生图。
 
 1. **先检查**。优先检查下表中的固定路径，用 `flow --version` 和 `flow capabilities --json` 核对工具身份。已经安装就先运行 `flow doctor --json`。其他同名程序请保留。
-2. **安装一次**。从同一 Release 读取 `release.json`，匹配 `artifacts` 中的 `os` 和 `arch`，下载 `file` 并核对 `sha256`，也可对照 `SHA256SUMS`。找不到匹配版本或校验失败就停止。完整解压，用包内的 `.\flow.exe setup --json` 或 `./flow setup --json`。保留返回的 `executablePath`、`extensionPath` 和 `skillPath`。安装器在当前用户下注册 Chrome、Edge 并尝试添加命令目录。首次安装或 `pathStatus` 为 `conflict`、`manual` 时请直接用 `executablePath`。
-3. **连接项目**。首次使用由用户在 `edge://extensions` 或 `chrome://extensions` 开启开发人员模式，选择“加载解压缩的扩展”，选中 `extensionPath`。登录 [Google Flow](https://flow.google.com/)，进入目标项目，点击橙色纸船，打开连接开关。开启后同一系统账户下的程序都能向这个项目提交生图请求。再次运行 `doctor --json`，读取 `ready`、`project`、`settings` 和 `count`，无需生成测试图。
+2. **安装一次**。从同一 Release 读取 `release.json`，匹配 `artifacts` 中的 `os` 和 `arch`，下载 `file` 并核对 `sha256`，也可对照 `SHA256SUMS`。找不到匹配版本或校验失败就停止。完整解压，用包内的 `.\flow.exe setup --json` 或 `./flow setup --json`。保留返回的 `executablePath`、`extensionPath` 和 `skillPath`。未发布 v0.8.2 时请使用本地构建的完整包。检查 `capabilities` 中的 `browser.requiresExtension` 是否为 true。PATH 尚未刷新或同名命令冲突时用 `executablePath`。
+3. **连接项目**。已有绑定先检查状态。未连接时，由用户在浏览器中加载安装返回的 `extensionPath`，打开项目后运行 `flow start`。同一系统账户下的本机程序可以向绑定项目发起请求。再运行 `doctor --json`，读取 `ready`、`project`、`settings` 和 `count`，无需生成测试图。
 
 | 平台 | 发行包匹配值 | 固定命令路径 |
 | --- | --- | --- |
@@ -20,21 +52,22 @@
 
 支持 Skill 的 Agent 可读取 [SKILL.md](skills/nano-flow/SKILL.md)。需要自动发现时，将 `skillPath` 对应的整个 `nano-flow` 文件夹复制到用户指定的 Agent 或项目技能目录。安装器不会改动其他 Agent 的全局配置。
 
-### 自己安装
-
-完整解压，Windows 双击 `Setup.cmd`，Mac 双击 `Setup.command`，然后按上面的第 3 步连接。安装成功后会自动打开固定扩展目录。Mac 两种架构均已通过 GitHub Actions 离线测试，尚未签名、公证或验证浏览器生图，系统可能阻止直接打开。Windows Edge 已实测自动生成，v0.7 安装和连接检查可独立于生图执行。
-
-首次安装请从固定目录加载扩展。以前从别处加载过的用户请先检查加载位置，切换到新目录后再删除旧副本。重复安装可以修复缺失的文件。更新后在浏览器重载扩展并刷新项目，重新打开连接。旧命令 `flow install` 仍只注册当前程序路径，移动该程序后需重新注册。
-
 ### 读懂诊断
 
-`doctor --json` 只读，不会打开网页、修改草稿或试生成。退出码 0 表示检查完成，`ready: true` 表示可以继续核对当前项目和网页设置。`extensionDetected: null` 表示尚未确认扩展状态。
+`doctor --json` 不会填写内容、切换模式或生成图片。退出码 0 表示检查完成，`ready: true` 表示可以继续核对当前项目和网页设置。检查不会启动浏览器或发起授权。以下也列出 `start --json` 的连接错误。
 
 | `code` | 下一步 |
 | --- | --- |
-| `HOST_NOT_REGISTERED` | 用完整包执行 `setup --json` |
-| `FLOW_NOT_CONNECTED` | 核对已加载扩展并在目标项目中开启连接 |
-| `VERSION_MISMATCH` | 加载支持的 0.6.x 或 0.7.x 扩展，刷新并重连 |
+| `FLOW_NOT_CONNECTED` | 执行 `flow start` |
+| `SETUP_REQUIRED` | 从完整包执行 `flow setup`，再加载返回的扩展目录 |
+| `EXTENSION_OFFLINE` | 核对是否加载了安装目录中的新版扩展，检查浏览器是否开启 |
+| `BIND_REQUIRED` | 扩展已在线，请打开项目并执行 `flow start` |
+| `CHOOSE_BROWSER` | 指定 `--browser edge` 或 `--browser chrome`，同一浏览器仅启用一份扩展 |
+| `PROJECT_REQUIRED`、`MULTIPLE_PROJECTS` | 只保留一个目标项目主页 |
+| `PROJECT_DETAIL`、`PROJECT_CHANGED` | 返回原项目主页，或断开再绑定 |
+| `BROWSER_IN_USE` | 执行 `flow stop` 后切换浏览器 |
+| `RECONNECTING`、`PAGE_NOT_READY` | 等待扩展和原项目恢复。休眠页面请切回该标签页，首次加载扩展后刷新一次 |
+| `VERSION_MISMATCH` | 停止并更新客户端，重启 API |
 | `DRAFT_PRESENT` | 请用户处理现有草稿，保留已有内容 |
 | `MODE_SWITCH_REQUIRED` | 生成时自动切换。要提前确认设置，可执行 `flow prepare --json` |
 | `SETTINGS_UNAVAILABLE` | 确认已进入所有媒体并选择图片模式，检查张数 |
@@ -51,27 +84,19 @@ flow generate "参考这只纸船的折痕，放到清晨的湖面上" --ratio 9
 
 生成可能消耗 Flow 额度。CLI 和 API 会在生成前按需收起智能体侧栏、关闭“Flow 智能体”，并将视频模式切换为图片模式。切换后保持直接生图模式，沿用网页记住的图片模型和张数。用户只要一张时，请先确认网页为 **x1**。
 
-从 v0.7.3 起，CLI 和 API 都通过 Flow 的「下载 → 原始大小」获取文件。结果卡片仅用于识别新图。无法取得原图时会报错，不会回退到预览图，也不会重新生成。`flow status` 中的 `originalImages: true` 表示扩展支持原图。更新时请一起更换客户端、本机宿主和扩展，重启 API 并刷新项目页。
+CLI 和 API 都通过 Flow 的「下载 → 原始大小」获取文件。结果卡片仅用于识别新图。无法取得原图时会报错，不会回退到预览图或重新生成。
 
-- `--ratio 9:16`（也可写 `--aspect-ratio`）让扩展自动选择网页里的宽高比。省略则沿用当前设置。比例以模型菜单为准，无法选择时会停止。成功切换后网页保留新比例。
+- `--ratio 9:16`（也可写 `--aspect-ratio`）让客户端自动选择网页里的宽高比。省略则沿用当前设置。比例以模型菜单为准，无法选择时会停止。成功切换后网页保留新比例。
 - `--reference ./boat.png`（也可写 `--ref`）可以重复传入。最多 4 张 PNG、JPEG 或 WebP，合计不超过 12 MiB。只传有权上传的图片。原文件内容会上传至 Google Flow，可能留在项目中，即使随后生成失败。未确认素材添加成功时不会提交，请先检查提示框。
 - 两个参数都可单独使用。图片路径只由 CLI 读取，HTTP 客户端须传图片数据。
 
-`flow status`、`flow doctor --json`、`flow api info` 和打开扩展面板都不会切换模式。智能体模式下图片设置可能不可见。可选的 `flow prepare --json` 会切换模式并返回当前设置，不填写提示词、不生成图片。已有草稿或参考素材时会停止。若切换过程中断开连接、切换项目或无法确认控件，扩展也会停止。
+### 连接恢复
 
-1. 打开 [Google Flow](https://flow.google.com/) 的目标项目，选择“所有媒体”并保持在顶部。先处理提示框中的草稿和参考素材。
-2. 选择模型和张数，检查费用。未传比例时使用页面设置。如果选了 x2，会提交一次请求并等待两张图。
-3. 在项目页点击橙色纸船图标 **Flow CLI**，核对弹窗里的项目、模型和输出规格，再打开连接开关。出现 **已连接** 和 **ON** 后，本机同一系统账户下的程序都能发起生成。浏览器会自动启动一个本机进程。
-4. 点击图标只会打开面板，查看状态不会改变连接。点底部命令可以复制，点「查看项目」可以回到已绑定的标签页。开关绑定当前标签页、账号和项目。手动关掉开关、关闭标签页、切换账号或离开项目会解除绑定。先调用状态命令确认项目和张数。生图时请留在项目主页，避免同时编辑提示词或切换页面。生成可能消耗 Flow 点数。
-5. `flow status` 中的 `autoSubmit: true` 表示当前扩展支持自动提交。`flow generate` 会自动点击一次“开始生成”，等待新图片并传回 CLI。无需手动点击。若按钮被遮挡、项目切换或设置发生变化，扩展会停止，避免误提交。
+扩展会自动重连本机客户端。每次请求都重新定位已绑定的项目主页。查看大图时暂停，返回主页或刷新后即可继续。重启浏览器后请在原个人资料中打开同一项目。重启电脑后运行 `flow web`、`flow api` 或 `flow start` 恢复后台。切换 Google 账号前请先断开。连接恢复不会重试生图。
 
-**连接恢复**（扩展 v0.7.4 起）
+客户端不覆盖草稿，也不自动重放中断的任务。项目路径、提示词、素材和生成设置都会在点击前核对。网页改版、登录限制、锁屏、后台节流等可能影响执行。休眠时本地任务会暂停。此版本尚未验证真实 Google 登录和锁屏生图。Mac 构建未签名或公证。
 
-- 在同一标签页点开项目内的图片详情，扩展显示「已暂停」，开关仍开启。返回项目主页后自动恢复。刷新主页或网页连接意外中断时，扩展会自动重连同一项目，保留本机宿主连接。无需重启 API。
-- 暂停或重连时，`flow status` 显示 `connected: true`、`ready: false` 和原因 `reason`。此时生成请求会被拒绝，不会排队。可用 `flow doctor --json` 检查项目是否就绪。
-- 重连只恢复连接，不会重发中断的生图请求。若生成过程中刷新或离开主页，请先检查项目里的结果和草稿。浏览器重启、扩展重载或本机宿主退出后，需要手动重新绑定。
-
-CLI 和 API 都会在点击前记录已有图片，提交后跟踪新卡片和媒体 ID。标题大小写或末尾句号变化不影响匹配。Flow 改写标题时，扩展也能通过生成中的卡片追踪结果。如果提交前页面没有媒体卡片、设置为 x1，且提交后提示框已清空、只有一张新图持续出现至少一秒，扩展也可直接回传这张图。等待期间请保持项目页打开，避免同时手动生成或切换项目。若无法确认图片归属，扩展会报错，不会自动重试。
+CLI 和 API 都会在点击前记录已有图片，提交后跟踪新卡片和媒体 ID。标题大小写或末尾句号变化不影响匹配。Flow 改写标题时，客户端也能通过生成中的卡片追踪结果。如果提交前页面没有媒体卡片、设置为 x1，且提交后提示框已清空、只有一张新图持续出现至少一秒，客户端也可直接回传这张图。等待期间请保持项目页打开，避免同时手动生成或切换项目。若无法确认图片归属，客户端会报错，不会自动重试。
 
 未设置 PATH 时使用 `.\flow.exe` 或 `./flow` 代替 `flow`。**省略 `-o` 可保留原文件字节和元数据**，在当前目录自动保存为 `flow-<请求 ID>.jpg` 或 `.png`。指定 `-o boat.png`、`.jpg` 或 `.jpeg` 时，仅当格式不同时按原始宽高转码，转码可能丢失元数据，JPEG 编码有损。多张结果按顺序命名为 `boat.png`、`boat-2.png` 等。请使用空闲文件名，默认不覆盖。每张原文件上限 20 MiB，每边最多 8192 像素。
 
@@ -81,7 +106,7 @@ CLI 和 API 都会在点击前记录已有图片，提交后跟踪新卡片和�
 {"success":true,"count":1,"path":"D:\\images\\boat.png","paths":["D:\\images\\boat.png"]}
 ```
 
-失败时退出码非 0，读取 `success: false`、`error`、`code`、`action` 和 `submission`。`SUBMISSION_UNKNOWN` 表示可能已提交。`SAVE_FAILED` 时先检查 `paths` 和原项目，优先找回已生成图片。同一时间只处理一个请求。提交后即使关闭开关或退出 CLI，已提交的云端任务也可能继续。出现超时、连接中断、图片缺失时，先检查 Flow 项目，不要自动重试。
+失败时退出码非 0，读取 `success: false`、`error`、`code`、`action` 和 `submission`。`SUBMISSION_UNKNOWN` 表示可能已提交。`SAVE_FAILED` 时先检查 `paths` 和原项目，优先找回已生成图片。同一时间只处理一个请求。提交后即使退出 CLI，已提交的云端任务也可能继续。出现超时、连接中断、图片缺失时，先检查 Flow 项目，不要自动重试。
 
 ## Nano Banana API 兼容模式
 
@@ -100,7 +125,7 @@ flow api info
 
 ### 启动
 
-1. 用同一新版安装包更新 CLI、本机宿主和扩展，重启 API 服务并按上文连接项目。API 会在切换到直接生图模式后检查 Nano Banana 模型、指定的比例和 **x1**。设置不符时不会提交。
+1. 用同一新版安装包更新 CLI，重启 API 服务并按上文连接项目。API 会在切换到直接生图模式后检查 Nano Banana 模型、指定的比例和 **x1**。设置不符时不会提交。
 2. 在终端运行 `flow api`。默认只监听 `http://127.0.0.1:8765`，按 Ctrl+C 停止。需要其他端口时运行 `flow api --port 8877`，同时修改客户端的地址。
 3. 要在启动时直接复制密钥，运行 `flow api --copy-key`，此时终端不会打印密钥。也可在服务终端输入 `c` 并回车再次复制。注意系统剪贴板历史可能保留密钥。默认启动且未设置 `FLOW_API_KEY` 时，终端会显示本次运行的随机密钥。把它填入客户端的 API Key 配置。也可以在两个终端预先设置相同的 `FLOW_API_KEY`。请单独生成本机密钥，不要向本机接口发送 Google 密钥。
 4. 将 SDK 的 `baseUrl`（Python 为 `base_url`）设为 `http://127.0.0.1:8765`。SDK 会追加版本号，直接发 REST 请求时需在路径中包含版本号。建议超时 250 秒，关闭自动重试，防止重复提交。
@@ -163,22 +188,18 @@ node examples/nano-banana.mjs "白色背景上的一只纸船"
 - 可用 `imageConfig.aspectRatio` 或 `response_format.aspect_ratio` 自动设置比例，无法应用时不提交。比例省略时沿用网页设置。支持 `IMAGE` 或 `TEXT` 与 `IMAGE` 的组合，结果只包含图片。不支持指定分辨率、多轮会话、工具、流式或批量任务。
 - 错误采用 `error.code`、`error.status`、`error.message`。401 表示密钥不匹配，409 表示接口忙。400 请查看参数或连接状态。若在提交后超时或中断，先检查项目，避免重复生成。
 
-## 自动点击权限
+## 工作原理与隐私
 
-从 0.4.0 起，扩展使用浏览器的 `debugger` 权限。该权限范围较广，浏览器在执行时可能短暂显示调试提示。代码只在生成请求就绪时连接已绑定的 Flow 标签页，重新核对项目、提示词和按钮位置，发送一次鼠标按下和松开事件后断开。状态查询、等待出图和取图都不需要调试连接。CLI 不能指定点击坐标或调试命令。若提示无法连接，请检查其他调试工具是否占用该标签页，并先核实项目中是否已有任务。
+CLI 和 API 通过当前用户的 Windows 命名管道或 macOS 的 `~/.flow-cli/bridge.sock` 连接后台进程。扩展主动连接 `ws://127.0.0.1:8768/bridge`。安装器在本机生成随机配对密钥，双方通过随机挑战校验身份。请勿分享安装目录中的 `extension/pair.json`。该密钥与 API 密钥相互独立。
 
-## 工作原理
-
-扩展用 Native Messaging 连接由浏览器启动的同一份 CLI 程序。Windows 使用当前用户的命名管道，macOS 使用 `~/.flow-cli/flow.sock`。仅绑定一个标签页和一个项目，支持普通和多账号的项目地址。工具不导出 Google 登录凭证。通信设计参考 [Blade Bridge](https://github.com/LLRHook/claude-extension-communication)。
+扩展只向 `https://flow.google.com/` 注入页面脚本，使用本地存储记住浏览器配置标识，用定时器和闹钟恢复连接。提交时短暂使用 `debugger` 权限在目标页点击生成按钮，浏览器可能显示调试提示条。无需访问 Google 登录凭据。客户端将浏览器名称、配置标识和项目路径写入安装目录中的 `.nano-flow-project.json`。同一系统账户下的程序可以向绑定项目发起请求。
 
 ## 卸载
 
-从 **v0.7.1** 起，Windows 和 Mac 都可以自动卸载。
-
-1. 等生图完成后，在 `edge://extensions` 或 `chrome://extensions` 移除橙色纸船扩展。使用 `flow api` 时先按 Ctrl+C 停止服务。
+1. 等生图完成，先退出网页控制台并从浏览器扩展管理页移除 Nano Flow。使用 `flow api` 时先按 Ctrl+C 停止服务。
 2. 在解压包或安装目录双击 **Uninstall.cmd**（Windows）或 **Uninstall.command**（Mac），按 `Y` 确认。也可以直接执行 `flow uninstall`，Agent 使用 `flow uninstall --json`。命令行不会再次询问。
 
-卸载会断开空闲连接，移除当前用户的宿主注册、安装器添加的 PATH、客户端、扩展文件及随包安装的 Skill。用户图片、解压包和自行复制到其他地方的 Skill 会保留。
+卸载会断开空闲连接，移除安装器添加的 PATH、客户端及随包安装的 Skill。浏览器资料、用户图片、解压包和自行复制到其他地方的 Skill 会保留。
 
 <details>
 <summary>卸载入口位置、旧版兼容与 Agent 返回码</summary>
@@ -197,14 +218,14 @@ node examples/nano-banana.mjs "白色背景上的一只纸船"
 
 ## 源码构建与测试
 
-在 `cli` 目录执行 `go test ./...`、`go vet ./...` 和 `go build -o ../flow.exe .`。macOS 构建使用 `GOOS=darwin GOARCH=arm64 go build -o ../flow .`，Intel 机器使用 `amd64`。在仓库根目录运行 `npm ci` 和 `npm test` 测试模拟 DOM。测试不会触发真实生图。
+在 `cli` 目录执行 `go test ./...`、`go vet ./...` 和 `go build -o ../flow.exe .`。macOS 构建使用 `GOOS=darwin GOARCH=arm64 go build -o ../flow .`，Intel 机器使用 `amd64`。在仓库根目录运行 `npm ci` 和 `npm test` 测试模拟 DOM。测试不会触发真实生图。设置 `NANO_FLOW_BROWSER_TEST=1` 后运行 `go test -count=1 -run TestConsoleBrowser` 检查控制台。使用支持命令行加载测试扩展的浏览器，可设置 `NANO_FLOW_EXTENSION_TEST=edge` 或 `chrome`，执行 `go test -count=1 -run TestExtensionBrowser -v` 在临时浏览器中验证本地模拟项目、原图回传及断开重连。测试 Chrome 时用 `NANO_FLOW_TEST_CHROME` 指定 Chrome for Testing 的可执行文件路径。另设 `NANO_FLOW_IDLE_TEST=1` 可验证空闲保活。
 
 ### 自动构建安装包
 
 [GitHub Actions 工作流](.github/workflows/release.yml) 复用同一份打包脚本。普通分支提交不会触发发布，生成的压缩包无需提交到 Git。
 
 - **试构建**。在 Actions → Build Nano Flow → Run workflow 选择分支。完成后从 Artifacts 下载 `nano-flow-packages`，内含三个安装包、`release.json` 和 `SHA256SUMS`。手动运行不会创建 Release。
-- **自动发布**。让 `cli/agent.go` 中的版本和 `extension/manifest.json` 保持一致，先推送版本提交，再单独推送对应的 `vX.Y.Z` 标签。工作流检查版本、测试扩展并交叉编译。Windows x64、Mac Apple Silicon 和 Mac Intel 分别执行 Go 测试，核对压缩包并离线运行对应的 CLI。全部通过后，工作流自动公开发布 GitHub Release，并检查三个安装包、`release.json` 和 `SHA256SUMS` 的上传状态。测试不会启动浏览器或消耗生成额度。
+- **自动发布**。更新 `cli/agent.go` 中的版本，先推送版本提交，再单独推送对应的 `vX.Y.Z` 标签。工作流检查版本、测试网页操作脚本并交叉编译。Windows x64、Mac Apple Silicon 和 Mac Intel 分别执行 Go 测试，核对压缩包并离线运行对应的 CLI。全部通过后，工作流自动公开发布 GitHub Release，并检查三个安装包、`release.json` 和 `SHA256SUMS` 的上传状态。测试不会启动浏览器或消耗生成额度。
 
 ### 本地复现
 

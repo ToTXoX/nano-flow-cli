@@ -5,7 +5,7 @@ description: Install, diagnose or use Nano Flow (flow CLI) to generate images in
 
 # Nano Flow
 
-Run commands on the browser user's computer. Use argument arrays and a working directory chosen for the task. Never interpolate a prompt into a shell command. No MCP server or HTTP listener is required for image generation.
+Run commands on the browser user's computer. Use argument arrays and a working directory chosen for the task. Never interpolate a prompt into a shell command. The CLI uses a local WebSocket bridge. MCP and the optional HTTP API are not required.
 
 ## Discover and connect
 
@@ -14,8 +14,13 @@ Run commands on the browser user's computer. Use argument arrays and a working d
    - macOS uses `~/Library/Application Support/NanoFlow/bin/flow`.
 2. For an authorized first install, use the user's complete trusted package or [GitHub Releases](https://github.com/ToTXoX/nano-flow-cli/releases/latest). Read release.json, match os and arch (windows/amd64, darwin/arm64 or darwin/amd64), verify the archive SHA-256 against its entry before extracting to a new directory. Stop on a missing release, mismatch or unsupported platform. Run the extracted executable with `setup --json`. Keep executablePath even when PATH has not refreshed. Do not change other agents' configurations.
 3. Run `doctor --json` before generation. Exit 0 means the check ran. On MODE_SWITCH_REQUIRED with a generation request, run `prepare --json` once and repeat the check. This switches to direct image mode without submitting. Require success and ready before generating. For setup-only requests report the project, settings, count and any remaining action. Never generate a test picture as part of setup.
-4. For HOST_NOT_REGISTERED, repair using the trusted package if authorized. For FLOW_NOT_CONNECTED, confirm the user has loaded extensionPath via edge://extensions or chrome://extensions in developer mode. Have them sign in at https://flow.google.com/, open the intended project and enable its orange boat switch. Enabling allows other local apps under the same OS account to generate. Recheck doctor. A null extensionDetected means unknown. Do not assume the extension is missing.
-5. For BUSY wait and check again. For VERSION_MISMATCH reload the supported extension and refresh the project. For DRAFT_PRESENT preserve the draft. For SETTINGS_UNAVAILABLE check All media and the image controls. Follow any other action and stop if unresolved.
+4. Require Nano Flow 0.8.2+ with browser.requiresExtension in capabilities. Have the user load the **installed** extensionPath from setup in Chrome or Edge through the extensions page. Do not load the source or extracted package directory. Only the installed copy has its local pairing key. Never copy or print extension/pair.json. Refresh Flow once after installing or upgrading the extension. No browser remote debugging setting is needed.
+5. For FLOW_NOT_CONNECTED or BIND_REQUIRED, open a single authorized project in the signed-in browser and use `flow start`. Use `--browser edge` or `--browser chrome` for CHOOSE_BROWSER. Local applications under the same OS account can submit requests while connected. Recheck doctor. For EXTENSION_OFFLINE verify the extension and client versions.
+6. For RECONNECTING, PAGE_NOT_READY or BUSY wait and check again. For PROJECT_DETAIL return to the project home. For PROJECT_CHANGED or MULTIPLE_PROJECTS confirm the intended project. Preserve drafts. Use `flow stop` to clear the binding before an upgrade or changing projects. It leaves the browser open. Never replay an interrupted generation.
+
+## Local control panel
+
+For an interactive browser dashboard, launch `flow web` or use consolePath from setup. The default address is `http://127.0.0.1:8766/`. Keep the process running while in use. Its optional API service has a separate port. Existing external API services stay under their original process. Never include secrets in a URL.
 
 ## Generate once
 

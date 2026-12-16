@@ -34,9 +34,14 @@ def verify(directory):
     uninstaller = "Uninstall.cmd" if win else "Uninstall.command"
     if item["uninstaller"] != uninstaller or item["uninstallArgs"] != ["uninstall", "--json"]:
         raise ValueError("Invalid uninstall instructions in release.json")
+    console = "Console.cmd" if win else "Console.command"
+    if item.get("console") != console:
+        raise ValueError("Missing web console launcher")
     assets = Path(__file__).resolve().parents[1] / "cli" / "assets.txt"
+    if "extension/pair.json" in assets.read_text().split() or "extension/manifest.json" not in assets.read_text().split():
+        raise ValueError("Invalid extension assets")
     expected = set(assets.read_text().split()) | {
-        exe, launcher, uninstaller, "README.md", "examples/nano_banana.py", "examples/nano-banana.mjs"}
+        exe, launcher, uninstaller, console, "README.md", "examples/nano_banana.py", "examples/nano-banana.mjs"}
     if win:
         with zipfile.ZipFile(path) as z:
             if sorted(z.namelist()) != sorted(expected) or z.testzip():
@@ -46,7 +51,7 @@ def verify(directory):
         with tarfile.open(path) as tar:
             if sorted(tar.getnames()) != sorted(expected) or not all(m.isfile() for m in tar):
                 raise ValueError("Invalid tar contents")
-            if not all(tar.getmember(n).mode & 0o100 for n in (exe, launcher, uninstaller)):
+            if not all(tar.getmember(n).mode & 0o100 for n in (exe, launcher, uninstaller, console)):
                 raise ValueError("Missing executable permission")
             data = tar.extractfile(exe).read()
 
@@ -56,8 +61,8 @@ def verify(directory):
         program.chmod(0o755)
         output = subprocess.check_output([program, "capabilities", "--json"], timeout=20)
         caps = json.loads(output)
-        if "uninstall" not in caps["commands"]:
-            raise ValueError("Uninstall command unavailable")
+        if not {"web", "start", "stop", "uninstall"}.issubset(caps["commands"]) or not caps["browser"]["requiresExtension"] or "login" in caps["commands"] or not caps["browser"]["existingSession"]:
+            raise ValueError("Expected extension bridge")
         if not caps["success"] or (caps["os"], caps["arch"], caps["version"]) != (system, arch, version):
             raise ValueError("CLI does not match the release or runner")
     print(f"Verified {path.name}")

@@ -46,11 +46,15 @@ func runAPI(args []string) error {
 	}
 	key := strings.TrimSpace(os.Getenv("FLOW_API_KEY"))
 	addr := "127.0.0.1:" + strconv.Itoa(*port)
+	if addr == bridgeAddr {
+		return errors.New("8768 是扩展连接端口，请指定其他 API 端口。")
+	}
 	listener, err := net.Listen("tcp4", addr)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
+	restoreClient()
 	temporary := key == ""
 	if temporary {
 		token, err := newRequest("")
@@ -72,11 +76,7 @@ func runAPI(args []string) error {
 		fmt.Fprintln(os.Stderr, "在此终端输入 c 并回车可复制本机 API 密钥。")
 		go handleKeyCopy(os.Stdin, os.Stderr, key, copyAPIKey)
 	}
-	srv := &http.Server{
-		Handler:           &apiHandler{key: key, temporary: temporary, generate: generateViaFlow},
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
-		WriteTimeout: deadline + 40*time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
-	}
+	srv := localServer(&apiHandler{key: key, temporary: temporary, generate: generateViaFlow})
 	fmt.Fprintf(os.Stderr, "Flow API 已启动，按 Ctrl+C 停止。\nBase URL   http://%s\n认证头     x-goog-api-key\n另开终端运行 flow api info --port %d 查看当前模型，或运行 flow api models 列出所有 Model ID。\n", addr, *port)
 	return srv.Serve(listener)
 }
@@ -202,7 +202,7 @@ var crop = regexp.MustCompile(`(?:crop_|aspect_ratio_)?([0-9]+)\s*[_:：/]\s*([0
 func checkSettings(status map[string]any, req imageRequest) (string, string, error) {
 	settings, _ := status["settings"].(string)
 	if status["directMode"] != true || status["editor"] != true || status["submit"] != true || status["draft"] != false {
-		return "", "", errors.New("无法确认直接生图模式，请检查项目、提示框和扩展版本。")
+		return "", "", errors.New("无法确认直接生图模式，请检查项目、提示框和客户端版本。")
 	}
 	if status["count"] != float64(1) {
 		return "", "", errors.New("API 每次只生成一张，请先在 Flow 选择 x1。")
@@ -234,7 +234,7 @@ func pageModel(settings string) (*imageModel, string) {
 }
 
 // Read-only discovery stays separate from generation. The agent composer
-// hides model, aspect ratio and count until the extension switches modes.
+// hides model, aspect ratio and count until the client switches modes.
 func generationSettings(ctx context.Context, req imageRequest, run func([]string) (map[string]any, error)) (string, string, error) {
 	status, err := run([]string{"status"})
 	if err != nil {
@@ -257,7 +257,18 @@ func generationSettings(ctx context.Context, req imageRequest, run func([]string
 
 func generateViaFlow(ctx context.Context, req imageRequest) (imageResult, error) {
 	var out imageResult
-	settings, actual, err := generationSettings(ctx, req, cli)
+	var project string
+	settings, actual, err := generationSettings(ctx, req, func(args []string) (params, error) {
+		page, err := cli(args)
+		if err == nil {
+			key, _ := page["projectKey"].(string)
+			if project != "" && project != key {
+				return nil, errors.New("预检期间项目已变化，未提交。")
+			}
+			project = key
+		}
+		return page, err
+	})
 	if err != nil {
 		return out, err
 	}
@@ -265,6 +276,7 @@ func generateViaFlow(ctx context.Context, req imageRequest) (imageResult, error)
 	if err != nil {
 		return out, err
 	}
+	q.ExpectedProject = project
 	q.Prompt = req.Prompt
 	q.outputMime = req.OutputMime
 	q.setOptions(req.Ratio, req.References)
@@ -276,4 +288,12 @@ func generateViaFlow(ctx context.Context, req imageRequest) (imageResult, error)
 	}
 	_, err = dispatch(q, "", func(data []byte) { out.Images = append(out.Images, data) })
 	return out, err
+}
+
+func localServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: deadline + 40*time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+	}
 }

@@ -12,11 +12,7 @@ import (
 )
 
 func TestDoctor(t *testing.T) {
-	hosts := map[string]string{"edge": "flow"}
-	if out := diagnose(nil, nil, nil); out["code"] != "HOST_NOT_REGISTERED" || out["ready"] != false {
-		t.Fatal(out)
-	}
-	if out := diagnose(hosts, nil, nil); out["code"] != "FLOW_NOT_CONNECTED" || out["extensionDetected"] != nil || out["action"] != "OPEN_PROJECT_AND_ENABLE" {
+	if out := diagnose(nil, nil); out["code"] != "FLOW_NOT_CONNECTED" || out["ready"] != false || out["action"] != "START" {
 		t.Fatal(out)
 	}
 	for _, tc := range []struct {
@@ -32,8 +28,8 @@ func TestDoctor(t *testing.T) {
 	} {
 		status := map[string]any{"connected": true, "originalImages": true, "autoSubmit": true, "version": version, "project": "test", "settings": "Nano Banana 3 crop_16_9 x1", "count": float64(1), "directMode": true, "editor": true, "submit": true, "draft": false}
 		status[tc.key] = tc.value
-		out := diagnose(hosts, status, nil)
-		if out["code"] != tc.code || out["ready"] != (tc.code == "READY") || out["extensionDetected"] != true {
+		out := diagnose(status, nil)
+		if out["code"] != tc.code || out["ready"] != (tc.code == "READY") {
 			t.Fatal(out)
 		}
 	}
@@ -50,7 +46,7 @@ func TestReplyErrors(t *testing.T) {
 	q := Request{ID: "a", Method: "generate"}
 	sendJSON(&wire, Reply{ID: q.ID, Error: busyMessage})
 	_, err := receive(&wire, q, "", nil)
-	if out := diagnose(nil, nil, err); out["code"] != "BUSY" {
+	if out := diagnose(nil, err); out["code"] != "BUSY" {
 		t.Fatal(out)
 	}
 	var pic bytes.Buffer
@@ -139,7 +135,7 @@ func TestSetupGuards(t *testing.T) {
 	if out["pathStatus"] != "conflict" || out["conflictPath"] != other {
 		t.Fatal(out)
 	}
-	if err := os.Remove(filepath.Join(filepath.Dir(exe), "extension", "background.js")); err != nil {
+	if err := os.Remove(filepath.Join(filepath.Dir(exe), "skills", "nano-flow", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(root, "empty")
@@ -148,5 +144,34 @@ func TestSetupGuards(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatal("created directory before validation")
+	}
+}
+
+func TestInstalledPairing(t *testing.T) {
+	isolatedHome(t)
+	root := installFixture(t)
+	key, err := readPair(root)
+	if err != nil || len(key) != 64 {
+		t.Fatal("pair key", err)
+	}
+	if strings.Contains(assetList, pairAsset) {
+		t.Fatal("shipped a key")
+	}
+	saved := binding{"chrome", strings.Repeat("d", 32), "u/1/project/boat"}
+	if err := saveBinding(root, key, saved); err != nil {
+		t.Fatal(err)
+	}
+	installFixture(t)
+	if again, err := readPair(root); err != nil || key != again {
+		t.Fatal("upgrade changed pair")
+	}
+	if _, err := loadBinding(root, "another key"); err == nil {
+		t.Fatal("accepted foreign binding")
+	}
+	if current, err := loadBinding(root, key); err != nil || current != saved {
+		t.Fatal("lost binding", err)
+	}
+	if out, err := uninstall(noConnection); err != nil || out["filesPreserved"] != false {
+		t.Fatal("uninstall", out, err)
 	}
 }

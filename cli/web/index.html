@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="nano-flow" content="{{nonce}}">
+<title>Nano Flow · 控制台</title>
+<link rel="icon" href="/boat.svg">
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+ <div class="wrap bar">
+  <a class="brand" href="#home"><img src="/boat.svg" alt="">Nano Flow</a>
+  <nav aria-label="主导航">
+   <a href="#home" aria-current="page"><i data-icon="grid"></i>控制台</a>
+   <a href="#history"><i data-icon="clock"></i>生成记录</a>
+   <a href="#api"><i data-icon="code"></i>API 接入</a>
+  </nav>
+  <div class="tools">
+   <span class="online"><b class="dot"></b><span id="local">本机运行</span></span>
+   <button class="icon" id="refresh" title="刷新状态" aria-label="刷新状态"><i data-icon="refresh"></i></button>
+   <button class="icon" id="help" title="使用帮助" aria-label="使用帮助"><i data-icon="help"></i></button>
+  </div>
+ </div>
+</header>
+<main class="wrap">
+ <section id="home">
+  <div class="hero">
+   <div class="heroTitle"><h1>Google Flow</h1><span class="badge" id="flowStatus"><b class="dot"></b><span>检查中</span></span></div>
+   <p id="summary">正在检查扩展和项目连接…</p>
+   <div class="actions">
+    <div class="split" id="connectGroup">
+     <button class="primary" id="start"><i data-icon="link"></i><span>连接项目</span></button>
+     <button class="primary" id="browserPicker" title="选择浏览器" aria-label="选择浏览器" aria-expanded="false"><i data-icon="down"></i></button>
+     <div id="browserMenu" class="menu" hidden><button data-browser="chrome">Google Chrome</button><button data-browser="edge">Microsoft Edge</button></div>
+    </div>
+    <button id="connectionHelp"><i data-icon="help"></i><span>连接指南</span></button>
+    <button id="prepare" hidden><i data-icon="sliders"></i>切换图片模式</button>
+    <button id="stop" hidden><i data-icon="power"></i>断开连接</button>
+   </div>
+  </div>
+  <div class="columns">
+   <section class="panel studio">
+    <div class="heading"><h2><i data-icon="image"></i>图片生成</h2><button class="text muted" id="example"><i data-icon="dice"></i>试试示例</button></div>
+    <div class="prompt">
+     <textarea id="prompt" maxlength="10000" placeholder="描述你想生成的画面…" aria-label="图片提示词"></textarea>
+     <div class="counter"><button class="icon" id="clear" title="清空提示词" aria-label="清空提示词" hidden><i data-icon="x"></i></button><span id="count">0</span> / 10000</div>
+    </div>
+    <div class="options">
+     <div><div class="caption">参考图 <small id="refCount">0 / 4</small></div>
+      <div id="refs"><button id="add" class="add" title="添加参考图" aria-label="添加参考图"><i data-icon="plus"></i></button></div>
+      <input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+     </div>
+     <div><label class="caption" for="ratio">图片比例</label><div class="select"><i data-icon="crop"></i>
+      <select id="ratio"><option value="">跟随 Flow</option><option>1:1</option><option>16:9</option><option>9:16</option><option>4:3</option><option>3:4</option><option>3:2</option><option>2:3</option><option>4:5</option><option>5:4</option><option>21:9</option></select>
+      <i data-icon="down"></i></div>
+     </div>
+    </div>
+    <div class="bottom"><span class="hint"><i data-icon="info"></i>每次生成 1 张，消耗 Flow 额度</span><button id="generate" class="primary"><i data-icon="spark"></i><span>生成图片</span></button></div>
+    <p id="warning" role="alert" hidden></p>
+   </section>
+   <section class="panel service">
+    <div class="heading"><h2><i data-icon="server"></i>API 服务</h2><div class="serviceSwitch"><span id="server"></span><button role="switch" class="toggle" aria-checked="false" id="toggle" aria-label="启停 API 服务"></button></div></div>
+    <div class="dataRow"><div class="caption">Base URL</div><div class="value"><code id="base">http://127.0.0.1:8765</code><button class="icon" data-copy="base" title="复制 Base URL" aria-label="复制 Base URL"><i data-icon="copy"></i></button></div></div>
+    <div class="dataRow"><div class="caption">API Key</div><div class="value"><span id="key">未启动</span><button class="icon" id="copyKey" title="复制 API Key" aria-label="复制 API Key"><i data-icon="copy"></i></button></div></div>
+    <div class="dataRow"><div class="caption">Model ID</div><div class="value"><code id="model" class="muted">待连接项目</code><button class="icon" data-copy="model" title="复制 Model ID" aria-label="复制 Model ID"><i data-icon="copy"></i></button></div></div>
+    <div class="bottom"><button class="text" id="settings"><i data-icon="settings"></i>端口设置</button><a href="#api" class="text accent">接入指南<i data-icon="arrow"></i></a></div>
+   </section>
+  </div>
+ </section>
+ <section class="panel subpage" id="history" hidden>
+  <div class="heading"><h2><i data-icon="clock"></i>生成记录</h2><button class="text" id="removeAll" hidden><i data-icon="trash"></i>清空记录</button></div>
+  <p>仅保留此标签页最近 8 张原图。刷新或关闭前请下载要保存的图片。</p>
+  <div id="gallery"></div>
+  <div id="empty"><img src="/boat.svg" alt=""><h3>还没有生成图片</h3><a href="#home" class="text accent">前往控制台<i data-icon="arrow"></i></a></div>
+ </section>
+ <section id="api" hidden>
+  <div class="panel subpage">
+   <div class="heading"><h2><i data-icon="code"></i>API 接入</h2><button class="text" id="portLink"><i data-icon="settings"></i>端口设置</button></div>
+   <p id="apiNote"></p>
+   <p>把 Base URL 填入客户端，使用控制台复制的 API Key，认证头为 <code>x-goog-api-key</code>。模型由 Flow 页面决定。</p>
+   <div class="codebox"><button class="icon" data-copy="sample" title="复制调用示例" aria-label="复制调用示例"><i data-icon="copy"></i></button><pre id="sample"></pre></div>
+   <h3>兼容模型</h3><div id="models"></div>
+  </div>
+ </section>
+ <footer><span><i data-icon="shield"></i>仅限本机访问</span><span>Nano Flow <span id="version"></span></span></footer>
+</main>
+<dialog id="connectGuide" aria-labelledby="connectTitle">
+ <div class="heading"><h2 id="connectTitle">连接 Nano Flow 扩展</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
+ <ol>
+  <li>在已登录的浏览器中打开扩展管理页，开启「开发者模式」。
+   <div class="value"><code id="chromeAddress">chrome://extensions</code><button class="icon" data-copy="chromeAddress" aria-label="复制 Chrome 地址"><i data-icon="copy"></i></button></div>
+   <div class="value"><code id="edgeAddress">edge://extensions</code><button class="icon" data-copy="edgeAddress" aria-label="复制 Edge 地址"><i data-icon="copy"></i></button></div>
+  </li>
+  <li>点击「加载解压缩的扩展」，选择安装后的目录。
+   <div class="value"><code id="extensionPath">请先运行安装包中的 Setup</code><button class="icon" data-copy="extensionPath" aria-label="复制扩展路径"><i data-icon="copy"></i></button></div>
+   <small id="copyStatus" role="status"></small>
+  </li>
+  <li>首次加载或升级后，刷新 Flow 项目主页，点击「连接项目」。若两款浏览器都装了扩展，用下拉菜单选择。</li>
+ </ol>
+ <p>之后会自动恢复同一项目。扩展只在提交生成时短暂使用浏览器调试权限，浏览器可能显示提示条。无需开启远程调试。</p>
+ <div class="actions"><button class="primary close">知道了</button></div>
+</dialog>
+<dialog id="guide"><div class="heading"><h2>使用帮助</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
+<ol><li>按「连接指南」加载扩展，连接已打开的 Flow 项目。</li><li>进入「所有媒体」，选择图片模型和 x1。</li><li>输入提示词，可选择比例、拖入或粘贴最多 4 张参考图，合计不超过 12 MiB。点击「生成图片」后，提示词和参考图将发送到 Google Flow。</li><li>生成完成后下载原图。中途断开请先检查项目，避免重复扣费。</li></ol>
+<p>通过 Agent 使用时可开启 API 服务。关闭网页不会停止后台进程，退出控制台也可以在启动终端按 Ctrl+C。</p><button id="exit"><i data-icon="power"></i>退出控制台</button></dialog>
+<dialog id="portDialog"><div class="heading"><h2>API 端口设置</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
+<form id="portForm"><p id="portHelp"></p><label for="port">本机端口</label><input id="port" min="1" max="65535" type="number" required><button class="primary" id="savePort">保存设置</button></form></dialog>
+<dialog id="preview"><div class="heading"><h2>生成结果</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div><img id="full" alt="生成原图"><p id="description"></p><div class="actions"><button id="reuse">复用提示词</button><a id="download" class="primary" download><i data-icon="download"></i>下载原图</a></div></dialog>
+<dialog id="confirm"><h2 id="question"></h2><p id="detail"></p><div class="actions"><button class="close">取消</button><button class="primary" id="accept">确认</button></div></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

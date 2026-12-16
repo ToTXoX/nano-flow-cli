@@ -1,5 +1,5 @@
 {
-  "name": "flow-cli-extension-tests",
+  "name": "nano-flow-page-tests",
   "private": true,
   "type": "module",
   "scripts": {

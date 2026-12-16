@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -33,7 +31,7 @@ func TestUninstall(t *testing.T) {
 	isolatedHome(t)
 	root := installFixture(t)
 	busy := func() error { return &commandError{"BUSY", "WAIT", "none", busyMessage, nil} }
-	if _, err := uninstall(busy); err == nil || !managed(root) || len(registeredHosts()) != 2 {
+	if _, err := uninstall(busy); err == nil || !managed(root) || len(registeredHosts()) != 0 {
 		t.Fatal("busy install modified", err)
 	}
 	calls := 0
@@ -53,6 +51,9 @@ func TestUninstall(t *testing.T) {
 func TestUninstallProtectsUserFiles(t *testing.T) {
 	isolatedHome(t)
 	root := installFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "extension", "icons"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	files := []string{"picture.png", "extension/extra.png", "extension/icons/16.png", "skills/nano-flow/SKILL.md"}
 	for _, name := range files {
 		if err := os.WriteFile(filepath.Join(root, name), []byte("mine"), 0600); err != nil {
@@ -85,7 +86,7 @@ func TestUninstallGuards(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, receiptFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := uninstall(noConnection); err == nil || len(registeredHosts()) != 2 {
+	if _, err := uninstall(noConnection); err == nil || len(registeredHosts()) != 0 {
 		t.Fatal("missing receipt")
 	}
 	if err := os.WriteFile(filepath.Join(root, ".nano-flow"), []byte("other"), 0600); err != nil {
@@ -115,7 +116,8 @@ func TestUninstallLegacySetup(t *testing.T) {
 	isolatedHome(t)
 	root := installFixture(t)
 	launcher, _ := uninstallLauncher()
-	for _, name := range []string{launcher, receiptFile} {
+	web, _ := consoleLauncher()
+	for _, name := range []string{launcher, web, receiptFile, pairAsset} {
 		if err := os.Remove(filepath.Join(root, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +126,10 @@ func TestUninstallLegacySetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := filepath.Join(root, "versions", "0.7.0")
-	if err := os.Rename(filepath.Join(root, "versions", version), old); err != nil {
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, programName()), []byte("old"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := registerExecutable(filepath.Join(old, programName())); err != nil {
@@ -141,11 +146,8 @@ func TestHostIdleDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	in, tx := io.Pipe()
-	defer tx.Close()
-	var output bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- serve(l, in, &output) }()
+	go func() { done <- serve(l, nil) }()
 	conn, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +164,47 @@ func TestHostIdleDisconnect(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("host still running")
 	}
-	if _, err = readFrame(&output, 4096); err != nil || output.Len() != 0 {
-		t.Fatal("disconnect forwarded to browser")
+}
+
+func TestUpgradeRetiresOnlyOwnedFiles(t *testing.T) {
+	isolatedHome(t)
+	root := installFixture(t)
+	r, err := readReceipt(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(root, "versions", "0.7.4", programName())
+	for _, file := range []string{old, filepath.Join(root, "extension", "manifest.json"), filepath.Join(root, "extension", "popup.js")} {
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("old"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(root, file)
+		r.Files[rel] = checksum([]byte("old"))
+	}
+	if err := r.save(root); err != nil {
+		t.Fatal(err)
+	}
+	modified := filepath.Join(root, "extension", "popup.js")
+	if err := os.WriteFile(modified, []byte("mine"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registerExecutable(old); err != nil {
+		t.Fatal(err)
+	}
+	if len(registeredHosts()) != 2 {
+		t.Fatal("expected v0.7 registration")
+	}
+	installFixture(t)
+	if len(registeredHosts()) != 0 || isProgram(old) {
+		t.Fatal("legacy files remain")
+	}
+	if _, err := os.Stat(filepath.Join(root, "extension", "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(modified); err != nil || string(data) != "mine" {
+		t.Fatal("modified file removed")
 	}
 }

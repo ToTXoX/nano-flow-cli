@@ -28,13 +28,13 @@ jobs:
       - name: Check release version
         id: version
         run: |
-          tag="v$(node -p 'require("./extension/manifest.json").version')"
+          tag="v$(awk -F'"' '/^const version = / {print $2}' cli/agent.go)"
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
             echo "::error::Expected tag $tag, got $GITHUB_REF_NAME"
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Test extension
+      - name: Test Flow page driver
         run: |
           npm ci --ignore-scripts
           npm test

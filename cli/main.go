@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,11 +21,8 @@ import (
 
 func main() {
 	args := os.Args[1:]
-	if len(args) > 0 && strings.HasPrefix(args[0], "chrome-extension://") {
-		if args[0] != origin {
-			os.Exit(1)
-		}
-		if err := host(); err != nil {
+	if len(args) == 1 && args[0] == "--browser-client" {
+		if err := runClient(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -36,6 +34,13 @@ func main() {
 	}
 	if args[0] == "--version" && len(args) == 1 {
 		fmt.Println("Nano Flow", version)
+		return
+	}
+	if args[0] == "web" {
+		if err := runWeb(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 	if args[0] == "api" {
@@ -69,49 +74,12 @@ func main() {
 		if result["pathWarning"] != nil {
 			fmt.Println(result["pathWarning"])
 		}
-		if result["connected"] != true {
-			fmt.Println("首次使用请在 edge://extensions 或 chrome://extensions 开启开发人员模式，选择“加载解压缩的扩展”，选中上方扩展目录。")
-			fmt.Println("打开 https://flow.google.com/ 进入项目，点击橙色纸船并开启连接。")
-		}
 		fmt.Println(result["message"])
 		return
 	}
 	result["schemaVersion"] = 1
 	result["success"] = true
 	json.NewEncoder(os.Stdout).Encode(result)
-}
-
-func writeManifest(file string, manifest []byte) error {
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-		return err
-	}
-	return replaceFile(file, manifest, 0600)
-}
-
-func install() (map[string]any, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil {
-		return nil, err
-	}
-	return registerExecutable(exe)
-}
-
-func registerExecutable(exe string) (map[string]any, error) {
-	data, err := json.MarshalIndent(map[string]any{
-		"name": hostName, "description": "Flow CLI", "path": exe, "type": "stdio",
-		"allowed_origins": []string{origin},
-	}, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err = register(data); err != nil {
-		return nil, err
-	}
-	return map[string]any{"host": exe, "browsers": []string{"edge", "chrome"}}, nil
 }
 
 func cli(args []string) (map[string]any, error) {
@@ -130,8 +98,8 @@ func cli(args []string) (map[string]any, error) {
 			return uninstall(disconnectHost)
 		}
 	}
-	if len(args) == 1 && args[0] == "install" {
-		return install()
+	if args[0] == "start" || args[0] == "stop" {
+		return control(args)
 	}
 	q, err := newRequest(args[0])
 	if err != nil {
@@ -170,6 +138,7 @@ func cli(args []string) (map[string]any, error) {
 		if err = requireOriginal(status); err != nil {
 			return nil, err
 		}
+		q.ExpectedProject, _ = status["projectKey"].(string)
 		if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return nil, err
 		}
@@ -179,11 +148,11 @@ func cli(args []string) (map[string]any, error) {
 	return dispatch(q, path, nil)
 }
 
-const updateOriginal = "当前扩展不支持原图，请更新到 0.7.3 或更高版本，刷新项目并重新连接。"
+const updateOriginal = "当前客户端不支持原图，请停止并更新 Nano Flow。"
 
 func requireOriginal(status map[string]any) error {
 	if status["originalImages"] != true {
-		return &commandError{"VERSION_MISMATCH", "UPDATE_EXTENSION", "none", updateOriginal, nil}
+		return &commandError{"VERSION_MISMATCH", "UPDATE_CLIENT", "none", updateOriginal, nil}
 	}
 	return nil
 }
@@ -194,16 +163,21 @@ func newRequest(method string) (Request, error) {
 	return Request{ID: hex.EncodeToString(nonce[:]), Method: method}, err
 }
 
+// Tests use a private loopback listener so no request reaches the user's browser.
+var connectClient func() (net.Conn, error) = dialIPC
+
 // A nil image sink uses the CLI's file writer. The HTTP adapter uses only memory.
 func dispatch(q Request, path string, sink func([]byte)) (map[string]any, error) {
-	conn, err := dialIPC()
+	conn, err := connectClient()
 	if err != nil {
 		return nil, &commandError{"FLOW_NOT_CONNECTED", "RUN_DOCTOR", "none", "未连接，请运行 flow doctor --json。", nil}
 	}
 	defer conn.Close()
 	limit := deadline + 5*time.Second
 	if q.Method == "status" {
-		limit = 12 * time.Second
+		limit = 14 * time.Second
+	} else if q.Method == "start" {
+		limit = startTimeout + 2*time.Second
 	} else if q.Method == "prepare" {
 		limit = 32 * time.Second
 	}
@@ -240,12 +214,15 @@ func receive(r io.Reader, q Request, path string, sink func([]byte)) (map[string
 			return nil, &commandError{"BUSY", "WAIT", "none", busyMessage, nil}
 		}
 		if reply.Error != "" {
+			if reply.Code != "" && received == 0 {
+				return nil, issue(reply.Code, reply.Action, reply.Error)
+			}
 			if len(paths) > 0 {
 				return nil, fmt.Errorf("%s 已保存 %v", reply.Error, paths)
 			}
 			return nil, errors.New(reply.Error)
 		}
-		if q.Method == "status" || q.Method == "prepare" {
+		if q.Method == "status" || q.Method == "prepare" || q.Method == "start" {
 			var status map[string]any
 			if json.Unmarshal(reply.Status, &status) != nil || status == nil {
 				return nil, errors.New("状态无效")
@@ -269,7 +246,7 @@ func receive(r io.Reader, q Request, path string, sink func([]byte)) (map[string
 			return nil, errors.New("图片序号无效")
 		}
 		if !reply.Original {
-			return nil, errors.New("扩展未确认返回原图，请在项目中下载原始大小")
+			return nil, errors.New("客户端未确认返回原图，请在项目中下载原始大小")
 		}
 		data, kind, err := outputImage(reply.Data, q.outputMime)
 		if err != nil {

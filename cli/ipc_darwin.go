@@ -28,7 +28,7 @@ func socketPath(create bool) (string, error) {
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
 		return "", errors.New("~/.flow-cli 必须为当前用户私有目录")
 	}
-	return filepath.Join(dir, "flow.sock"), nil
+	return filepath.Join(dir, "bridge.sock"), nil
 }
 
 func listenIPC() (net.Listener, error) {
@@ -57,10 +57,14 @@ func listenIPC() (net.Listener, error) {
 	}
 	return net.Listen("unix", path)
 }
-func dialIPC() (net.Conn, error) {
+func dialIPC() (net.Conn, error) { return dialClient(false) }
+func dialClient(legacy bool) (net.Conn, error) {
 	path, err := socketPath(false)
 	if err != nil {
 		return nil, err
+	}
+	if legacy {
+		path = filepath.Join(filepath.Dir(path), "flow.sock")
 	}
 	return net.DialTimeout("unix", path, 2*time.Second)
 }
@@ -129,26 +133,4 @@ func manifestPaths() (map[string]string, error) {
 		files[name] = filepath.Join(root, dir, "NativeMessagingHosts", hostName+".json")
 	}
 	return files, nil
-}
-func registeredHosts() map[string]string {
-	files, _ := manifestPaths()
-	found := map[string]string{}
-	for name, file := range files {
-		if host := readHost(file); host != "" {
-			found[name] = host
-		}
-	}
-	return found
-}
-func register(manifest []byte) error {
-	files, err := manifestPaths()
-	if err != nil {
-		return err
-	}
-	for _, file := range files {
-		if err := writeManifest(file, manifest); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,15 +10,20 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 )
 
+//go:embed legacy-assets.txt
+var legacyAssets string
+
 const receiptFile = ".nano-flow-files.json"
 
 type receipt struct {
+	Version   string            `json:"version,omitempty"`
 	Files     map[string]string `json:"files"`
 	PathAdded bool              `json:"pathAdded"`
 }
@@ -105,7 +111,13 @@ func matchesHost(path, root string) bool {
 }
 
 func disconnectHost() error {
-	conn, err := dialIPC()
+	return disconnect(false)
+}
+
+var disconnectLegacy = func() error { return disconnect(true) }
+
+func disconnect(legacy bool) error {
+	conn, err := dialClient(legacy)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 		return nil
 	}
@@ -131,7 +143,7 @@ func disconnectClient(conn net.Conn) error {
 		if reply.ID == q.ID && reply.Error == busyMessage {
 			return &commandError{"BUSY", "WAIT", "none", busyMessage, nil}
 		}
-		return &commandError{"DISCONNECT_REQUIRED", "DISCONNECT", "none", "请先关闭浏览器中的纸船开关，再运行卸载。", nil}
+		return &commandError{"DISCONNECT_REQUIRED", "DISCONNECT", "none", "请先停止正在运行的 Nano Flow 客户端。", nil}
 	}
 	return nil
 }
@@ -154,10 +166,14 @@ func removeEmpty(path string) {
 }
 
 func uninstallFiles(root string, r *receipt) ([]string, error) {
-	names := strings.Fields(assetList)
+	names := strings.Fields(assetList + " " + legacyAssets)
+	if r != nil {
+		names = append(names, pairAsset)
+	}
 	launcher, _ := uninstallLauncher()
 	if r != nil {
-		names = append(names, launcher)
+		web, _ := consoleLauncher()
+		names = append(names, launcher, web)
 	}
 	if err := checkParents(root, filepath.Join("versions", "host")); err != nil {
 		return nil, err
@@ -209,7 +225,7 @@ func uninstallFiles(root string, r *receipt) ([]string, error) {
 	return files, nil
 }
 
-func removeInstall(root string, files []string) error {
+func removeOwned(root string, files []string) error {
 	dirs := map[string]bool{}
 	for _, path := range files {
 		for dir := filepath.Dir(path); dir != root; dir = filepath.Dir(dir) {
@@ -223,12 +239,6 @@ func removeInstall(root string, files []string) error {
 			return err
 		}
 	}
-	if err := removeFile(filepath.Join(root, receiptFile)); err != nil {
-		return err
-	}
-	if err := removeFile(filepath.Join(root, ".nano-flow")); err != nil {
-		return err
-	}
 	var ordered []string
 	for dir := range dirs {
 		ordered = append(ordered, dir)
@@ -237,8 +247,51 @@ func removeInstall(root string, files []string) error {
 	for _, dir := range ordered {
 		removeEmpty(dir)
 	}
+	return nil
+}
+
+func removeInstall(root string, files []string) error {
+	if err := removeOwned(root, files); err != nil {
+		return err
+	}
+	if err := removeFile(filepath.Join(root, receiptFile)); err != nil {
+		return err
+	}
+	if err := removeFile(filepath.Join(root, ".nano-flow")); err != nil {
+		return err
+	}
 	removeEmpty(root)
 	return nil
+}
+
+// Only retire v0.7 files whose checksums still match the installation receipt.
+func retireLegacy(root string) error {
+	r, err := readReceipt(root)
+	if err != nil || r == nil {
+		return err
+	}
+	files, err := uninstallFiles(root, r)
+	if err != nil {
+		return err
+	}
+	var obsolete []string
+	for _, path := range files {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(strings.Fields(legacyAssets), filepath.ToSlash(rel)) || strings.HasPrefix(filepath.ToSlash(rel), "versions/") {
+			obsolete = append(obsolete, path)
+			delete(r.Files, rel)
+		}
+	}
+	if len(obsolete) == 0 {
+		return nil
+	}
+	if err = removeOwned(root, obsolete); err != nil {
+		return err
+	}
+	return r.save(root)
 }
 
 func uninstall(disconnect func() error) (map[string]any, error) {
@@ -276,7 +329,12 @@ func uninstall(disconnect func() error) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	registered, err := unregister(root, disconnect)
+	if root != "" {
+		if err = disconnect(); err != nil {
+			return nil, err
+		}
+	}
+	registered, err := unregister(root, disconnectLegacy)
 	if err != nil {
 		return nil, err
 	}
@@ -289,15 +347,20 @@ func uninstall(disconnect func() error) (map[string]any, error) {
 				return nil, err
 			}
 		}
+		if key, err := readPair(root); err == nil {
+			if err = clearBinding(root, key); err != nil {
+				return nil, err
+			}
+		}
 		if err = removeInstall(root, files); err != nil {
 			return nil, err
 		}
 	}
 	_, err = os.Stat(root)
-	message := "已卸载 Nano Flow。请在 Edge 或 Chrome 的扩展管理页移除纸船扩展。"
+	message := "已卸载 Nano Flow。浏览器和图片已保留，请从浏览器扩展管理页移除 Nano Flow。"
 	if root == "" {
 		message = "已移除原地安装的宿主注册。原程序和解压文件已保留，请在浏览器中移除扩展。"
 	}
 	return map[string]any{"code": "UNINSTALLED", "hostUnregistered": registered, "filesPreserved": root != "" && err == nil,
-		"action": "REMOVE_BROWSER_EXTENSION", "message": message}, nil
+		"action": "NONE", "message": message}, nil
 }

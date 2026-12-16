@@ -2,254 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
-import vm from 'node:vm'
-import { createHash } from 'node:crypto'
 import { JSDOM } from 'jsdom'
 
 const source = name => readFile(new URL('../extension/' + name, import.meta.url), 'utf8')
 const prompt = '红色纸船'
 const key = 'u/1/project/demo'
 const url = 'https://flow.google.com/' + key
-
-test('native origin matches the public key and all installed scripts exist', async () => {
-  const m = JSON.parse(await source('manifest.json'))
-  const id = createHash('sha256').update(Buffer.from(m.key, 'base64')).digest('hex')
-    .slice(0, 32).replace(/./g, digit => String.fromCharCode(97 + parseInt(digit, 16)))
-  assert.ok((await source('../cli/host.go')).includes('chrome-extension://' + id + '/'))
-  for (const file of [m.background.service_worker, ...m.content_scripts.flatMap(s => s.js)]) await source(file)
-})
-
-function event() {
-  const fns = []
-  return {
-    addListener: fn => fns.push(fn),
-    emit: (...args) => Promise.all(fns.map(fn => fn(...args)))
-  }
-}
-function port() {
-  return {
-    onDisconnect: event(), onMessage: event(), messages: [],
-    postMessage(msg) { this.messages.push(msg) },
-    disconnect() { this.closed = true; this.onDisconnect.emit() }
-  }
-}
-async function loadBackground(chrome, clock = { setTimeout, clearTimeout }) {
-  const sender = { id: 'test', url: 'chrome-extension://test/popup.html' }
-  Object.assign(chrome.runtime, { id: sender.id, onMessage: event(), getURL: () => sender.url })
-  let active
-  chrome.tabs.query = async () => [active]
-  chrome.tabs.sendMessage ||= async () => ({ project: 'Google Flow - test' })
-  vm.runInNewContext(await source('background.js'), { chrome, ...clock })
-  return async (tab, action = 'connect', from = sender) => {
-    active = tab
-    let response
-    const done = new Promise(resolve => { response = resolve })
-    const [pending] = await chrome.runtime.onMessage.emit({ type: 'panel', action, tabId: tab.id, key }, from, response)
-    return pending ? done : null
-  }
-}
-
-test('only the bound tab is used, with an explicit off switch', async () => {
-  const host = port(), page = port()
-  let badge, tab
-  const chrome = {
-    runtime: { connectNative: () => host },
-    action: { setBadgeText: v => { badge = v.text }, setBadgeBackgroundColor() {}, setTitle() {} },
-    tabs: { onRemoved: event(), onUpdated: event(), connect: (id, options) => { tab = id; assert.equal(options.name, key); return page } }
-  }
-  const panel = await loadBackground(chrome)
-  assert.equal(await panel({ id: 8, url }, 'connect', { id: 'test', url }), null)
-  assert.equal((await panel({ id: 8, url }, 'read')).connected, false)
-  await panel({ id: 5, url: 'https://example.org' })
-  assert.equal(tab, undefined)
-  await panel({ id: 8, url })
-  assert.equal(tab, 8)
-  await host.onMessage.emit({ ready: true })
-  await page.onMessage.emit({ ready: true })
-  assert.equal(badge, 'ON')
-  await host.onMessage.emit({ id: 1, method: 'status' })
-  assert.equal(page.messages[0].method, 'status')
-  await chrome.tabs.onUpdated.emit(9, { url: 'https://example.org' })
-  assert.equal(badge, 'ON')
-  assert.equal((await panel({ id: 8, url }, 'read')).ready, true)
-  await panel({ id: 8, url }, 'disconnect')
-  assert.ok(host.closed && page.closed)
-  assert.equal(badge, '')
-})
-
-// Exercise the background worker with independent tab and host lifetimes.
-// Timers have a manual clock so backoff and stale callbacks are deterministic.
-async function connectionFixture() {
-  const host = port(), pages = [], timers = new Map()
-  const tab = { id: 8, url, status: 'complete' }
-  const clock = {
-    setTimeout(fn, ms) {
-      const timer = { fn, ms }
-      timers.set(timer, timer)
-      return timer
-    },
-    clearTimeout(timer) { timers.delete(timer) }
-  }
-  let badge, hosts = 0
-  const chrome = {
-    runtime: { connectNative() { hosts++; return host }, getManifest: () => ({ version: 'test' }) },
-    action: { setBadgeText(v) { badge = v.text }, setBadgeBackgroundColor() {}, setTitle() {} },
-    tabs: {
-      onRemoved: event(), onUpdated: event(), get: async () => ({ ...tab }),
-      connect(id, options) {
-        assert.equal(id, tab.id)
-        assert.equal(options.name, key)
-        const page = port()
-        pages.push(page)
-        return page
-      }
-    }
-  }
-  const panel = await loadBackground(chrome, clock)
-  await panel(tab)
-  await host.onMessage.emit({ ready: true })
-  const ready = () => pages.at(-1).onMessage.emit({ ready: true })
-  await ready()
-  assert.equal(badge, 'ON')
-  return {
-    tab, pages, host, timers, ready, chrome, badge: () => badge, hostCount: () => hosts,
-    read: () => panel(tab, 'read'), off: () => panel(tab, 'disconnect'),
-    message: (method, id = 'a') => host.onMessage.emit({ method, id }),
-    update(change) { Object.assign(tab, change); return chrome.tabs.onUpdated.emit(tab.id, change, { ...tab }) },
-    fire(ms) {
-      const timer = [...timers.keys()].find(timer => timer.ms === ms)
-      assert.ok(timer, 'missing timer ' + ms)
-      timers.delete(timer)
-      return timer.fn()
-    }
-  }
-}
-
-test('detail pauses the same binding, rejects generation and resumes at home', async () => {
-  const f = await connectionFixture()
-  await f.update({ url: url + '/edit/image-1?view=large' })
-  await f.update({ url: url + '/edit/image-2' })
-  const state = await f.read()
-  assert.ok(state.connected && state.paused && !state.ready)
-  assert.equal(f.pages.length, 1)
-  assert.ok(f.pages[0].closed && !f.host.closed)
-  await f.message('status')
-  assert.equal(f.host.messages.at(-1).status.paused, true)
-  await f.message('generate')
-  assert.match(f.host.messages.at(-1).error, /返回项目主页/)
-  await f.update({ url: url + '?tab=all' })
-  await f.ready()
-  assert.equal((await f.read()).ready, true)
-  assert.equal(f.hostCount(), 1)
-  assert.equal(f.badge(), 'ON')
-  assert.equal(f.pages[1].messages.length, 0)
-  await f.message('status', 'b')
-  await f.pages[1].onMessage.emit({ id: 'b', status: { count: 1 } })
-  assert.equal(f.host.messages.at(-1).status.count, 1)
-})
-
-test('refresh keeps host alive, waits for the new document and ignores stale ports', async () => {
-  const f = await connectionFixture()
-  await f.update({ status: 'loading' })
-  f.pages[0].disconnect()
-  await f.fire(250)
-  await f.message('status')
-  assert.equal(f.host.messages.at(-1).status.ready, false)
-  assert.equal(f.pages.length, 1)
-  await f.update({ status: 'complete' })
-  await f.pages[0].onMessage.emit({ ready: true })
-  assert.equal((await f.read()).ready, false)
-  await f.ready()
-  f.pages[0].disconnect()
-  assert.equal(f.pages.length, 2)
-  assert.equal(f.timers.size, 0)
-  assert.equal(f.hostCount(), 1)
-  assert.equal(f.badge(), 'ON')
-})
-
-test('transient disconnect retries, including a missing handshake, without replaying a job', async () => {
-  const f = await connectionFixture()
-  await f.message('generate')
-  f.pages[0].disconnect()
-  assert.match(f.host.messages[0].error, /避免重复生成/)
-  await f.fire(250)
-  await f.fire(5000)
-  await f.fire(500)
-  await f.ready()
-  await f.pages[0].onMessage.emit({ id: 'a', done: true })
-  assert.equal(f.host.messages.length, 1)
-  assert.equal(f.pages[2].messages.length, 0)
-  assert.equal((await f.read()).busy, false)
-  assert.equal(f.hostCount(), 1)
-  await f.message('status', 'b')
-  await f.fire(8000)
-  assert.equal(f.host.messages.at(-1).id, 'b')
-  assert.ok(f.host.messages.at(-1).error)
-  await f.fire(250)
-  await f.ready()
-  assert.equal(f.badge(), 'ON')
-})
-
-test('discarded tab waits for restoration, switching account or project ends the binding', async () => {
-  for (const destination of [url.replace('u/1/', 'u/2/'), url + '-other', 'https://example.org/']) {
-    const f = await connectionFixture()
-    await f.update({ discarded: true })
-    assert.equal(f.timers.size, 0)
-    assert.ok((await f.read()).connected)
-    await f.update({ discarded: false, status: 'complete' })
-    await f.ready()
-    assert.equal(f.badge(), 'ON')
-    await f.update({ url: destination })
-    assert.ok(f.host.closed)
-    await f.update({ url })
-    assert.equal((await f.read()).connected, false)
-    assert.equal(f.pages.length, 2)
-  }
-})
-
-test('OFF and tab removal invalidate even an in-flight reconnect lookup', async () => {
-  for (const off of [true, false]) {
-    const f = await connectionFixture()
-    let resume
-    f.chrome.tabs.get = () => new Promise(resolve => { resume = resolve })
-    f.pages[0].disconnect()
-    const pending = f.fire(250)
-    if (off) await f.off()
-    else await f.chrome.tabs.onRemoved.emit(f.tab.id)
-    resume(f.tab)
-    await pending
-    assert.ok(f.host.closed)
-    assert.equal(f.pages.length, 1)
-    assert.equal(f.timers.size, 0)
-    assert.equal(f.badge(), '')
-  }
-})
-
-test('a reference request split across page connections never reaches the new document', async () => {
-  const f = await connectionFixture()
-  const part = { method: 'requestChunk', id: 'a' }
-  await f.host.onMessage.emit({ ...part, index: 0, data: '{"method":"generateWithOptions",' })
-  f.pages[0].disconnect()
-  await f.fire(250)
-  await f.ready()
-  await f.host.onMessage.emit({ ...part, index: 1, data: '"id":"a"}', last: true })
-  assert.match(f.host.messages.at(-1).error, /未提交/)
-  assert.equal(f.pages[1].messages.length, 0)
-  assert.equal(f.badge(), 'ON')
-})
-
-test('native host exit is distinct from a page failure and cancels page retries', async () => {
-  const f = await connectionFixture()
-  f.pages[0].disconnect()
-  f.host.disconnect()
-  const state = await f.read()
-  assert.equal(state.connected, false)
-  assert.match(state.error, /本机宿主已退出/)
-  assert.equal(f.timers.size, 0)
-  await f.update({ status: 'complete' })
-  assert.equal(f.hostCount(), 1)
-  assert.equal(f.pages.length, 1)
-})
 
 async function fixture(t) {
   const dom = new JSDOM(`
@@ -348,64 +106,34 @@ async function fixture(t) {
     tile('one', label)
     tile('two', label)
   }
-  const connection = port()
-  connection.sender = { id: 'test' }
-  connection.name = key
-  w.chrome = { runtime: { id: 'test', getManifest: () => ({version:'test'}), onConnect: event(), onMessage: event() } }
-  w.eval(await source('flow.js'))
-  await w.chrome.runtime.onConnect.emit(connection)
-  const host = port(), page = port()
-  t.after(() => host.disconnect())
+  const driver = w.eval((await source('flow.js'))+'\ncreateFlowDriver')(w.location.origin, key)
   state.calls = []
-  state.tabUrl = url
-  const chrome = {
-    runtime: { connectNative: () => host },
-    action: { setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} },
-    tabs: {
-      onRemoved: event(), onUpdated: event(), connect: () => page,
-      get: async () => ({ url: state.tabUrl }),
-      async sendMessage(tab, msg, opts) {
-        assert.equal(tab, 8)
-        assert.equal(opts.frameId, 0)
-        if (msg.method === 'inspect') return {}
-        let point
-        await w.chrome.runtime.onMessage.emit(msg, { id: 'test' }, value => { point = value })
-        return point
-      }
-    },
-    debugger: {
-      async attach(target) {
-        assert.equal(target.tabId, 8)
-        state.calls.push('attach')
-        state.onAttach?.()
-      },
-      async sendCommand(target, cmd, data) {
-        assert.equal(target.tabId, 8)
-        assert.equal(cmd, 'Input.dispatchMouseEvent')
-        assert.deepEqual([data.x, data.y], [110, 135])
-        state.calls.push(data.type)
-        if (state.fail) throw new Error('input failed')
-        if (data.type === 'mouseReleased') submit.click()
-      },
-      async detach() { state.calls.push('detach') }
-    }
-  }
-  const panel = await loadBackground(chrome)
-  await panel({ id: 8, url })
-  await page.onMessage.emit({ ready: true })
-  await host.onMessage.emit({ ready: true })
-  page.postMessage = msg => connection.onMessage.emit(msg)
-  connection.postMessage = msg => {
-    page.onMessage.emit(msg)
-    if (msg.submit) page.onMessage.emit(msg) // replay must never trigger a second click
-  }
+  state.messages = []
+  state.port = { disconnect: () => driver.cancel() }
   state.call = async (method = 'generate', options = {}) => {
-    await host.onMessage.emit({ id: 'test', method, prompt, ...options })
-    return host.messages.at(-1)
+    let msg = await driver.begin({ id: 'test', method, prompt, ...options })
+    if (msg.submit) {
+      state.calls.push('measure')
+      state.beforeMeasure?.()
+      const point = driver.measure('test')
+      assert.ok(driver.measure('test').error)
+      if (!point.error) {
+        assert.deepEqual([point.x, point.y], [110, 135])
+        state.calls.push('mousePressed')
+        if (!state.fail) {
+          state.calls.push('mouseReleased')
+          submit.click()
+        }
+      }
+      msg = await driver.clicked('test', point.error || (state.fail ? 'input failed' : ''))
+    }
+    while (msg.data) {
+      state.messages.push(msg)
+      msg = await driver.next()
+    }
+    state.messages.push(msg)
+    return msg
   }
-  state.chunk = (index, data, last = false) => host.onMessage.emit({ method: 'requestChunk', id: 'test', index, data, last })
-  state.messages = host.messages
-  state.port = connection
   return state
 }
 
@@ -415,7 +143,7 @@ test('respects count and filters old and unrelated tiles', async t => {
   assert.equal((await f.call()).done, true)
   assert.deepEqual(f.captured, ['one','two'])
   assert.equal(f.submits, 1)
-  assert.deepEqual(f.calls, ['attach', 'mousePressed', 'mouseReleased', 'detach'])
+  assert.deepEqual(f.calls, ['measure', 'mousePressed', 'mouseReleased'])
 })
 
 const single = 'Nano Banana 3 crop_16_9 x1'
@@ -449,16 +177,11 @@ function ratioMenu(f) {
   }
 }
 
-test('chunked API request applies ratio and references before one submit', async t => {
+test('API request applies ratio and references before one submit', async t => {
   const f = await apiFixture(t)
   ratioMenu(f)
   f.onSubmit = label => f.tile('boat', label)
-  const raw = JSON.stringify({ id: 'test', method: 'generateWithOptions', prompt, expectedSettings: single,
-    aspectRatio: '9:16', references: [ref, ref] })
-  await f.chunk(0, raw.slice(0, 80))
-  assert.equal(f.submits, 0)
-  assert.equal(f.uploads.length, 0)
-  await f.chunk(1, raw.slice(80), true)
+  await f.call('generateWithOptions', { expectedSettings: single, aspectRatio: '9:16', references: [ref, ref] })
   assert.equal(f.messages.at(-1).done, true)
   assert.deepEqual(f.uploads.map(file => file.name), ['reference-1.png', 'reference-2.png'])
   assert.match(f.doc.querySelector('.settings-trigger-button').textContent, /crop_9_16 x1/)
@@ -498,9 +221,9 @@ test('reference upload failure cannot silently fall back to text', async t => {
   assert.equal(f.submits, 0)
 })
 
-test('removing a reference during debugger attach prevents submission', async t => {
+test('removing a reference before measurement prevents submission', async t => {
   const f = await fixture(t)
-  f.onAttach = () => f.doc.querySelector('flow-ingredient-chip').remove()
+  f.beforeMeasure = () => f.doc.querySelector('flow-ingredient-chip').remove()
   assert.match((await f.call('generateWithOptions', { references: [ref] })).error, /未提交/)
   assert.equal(f.submits, 0)
 })
@@ -508,7 +231,7 @@ test('removing a reference during debugger attach prevents submission', async t 
 test('API returns a new image despite title formatting and a late history load', async t => {
   const f = await apiFixture(t)
   const title = 'Manga sketch of banana'
-  f.onAttach = () => f.tile('late-history', title)
+  f.beforeMeasure = () => f.tile('late-history', title)
   f.onSubmit = () => {
     f.old.remove()
     f.tile('old', title)
@@ -844,26 +567,26 @@ test('changing project during editing stops submission', async t => {
   assert.equal(f.submits, 0)
 })
 
-test('failed input detaches and never retries', async t => {
+test('failed input stops and never retries', async t => {
   const f = await fixture(t)
   f.fail = true
   assert.match((await f.call()).error, /input failed/)
-  assert.deepEqual(f.calls, ['attach','mousePressed','detach'])
+  assert.deepEqual(f.calls, ['measure','mousePressed'])
   assert.equal(f.submits, 0)
 })
 
-test('project changed during attach prevents dispatch', async t => {
+test('project changed before measurement prevents dispatch', async t => {
   const f = await fixture(t)
-  f.onAttach = () => { f.tabUrl = 'https://example.org/' }
-  assert.match((await f.call()).error, /项目已变化/)
-  assert.deepEqual(f.calls, ['attach','detach'])
+  f.beforeMeasure = () => { f.doc.defaultView.history.pushState({}, '', '/project/other') }
+  assert.match((await f.call()).error, /项目已变更/)
+  assert.deepEqual(f.calls, ['measure'])
 })
 
-test('new draft after attach prevents dispatch', async t => {
+test('new draft before measurement prevents dispatch', async t => {
   const f = await fixture(t)
-  f.onAttach = () => { f.field.textContent = 'different' }
+  f.beforeMeasure = () => { f.field.textContent = 'different' }
   assert.match((await f.call()).error, /提示词/)
-  assert.deepEqual(f.calls, ['attach','detach'])
+  assert.deepEqual(f.calls, ['measure'])
 })
 
 test('obscured generate button is never clicked', async t => {
@@ -871,73 +594,6 @@ test('obscured generate button is never clicked', async t => {
   f.doc.elementFromPoint = () => f.doc.body
   assert.match((await f.call()).error, /遮挡/)
   assert.equal(f.submits, 0)
-})
-
-test('popup follows live project data and only changes connection on demand', async t => {
-  const dom = new JSDOM(await source('popup.html'), { runScripts: 'outside-only' })
-  const w = dom.window
-  t.after(() => w.close())
-  const el = id => w.document.getElementById(id)
-  const requests = []
-  let data = { key, tabId: 8, info: { project: 'Google Flow - 林间', settings: '🍌 Nano Banana 3 crop_16_9 x1', count: 1, editor: true, submit: true, directMode: true } }
-  w.chrome = { runtime: {
-    getManifest: () => ({version: 'test'}),
-    sendMessage: async msg => {
-      requests.push(msg)
-      if (msg.action === 'connect') data.connected = data.ready = true
-      if (msg.action === 'disconnect') data.connected = data.ready = false
-      return data
-    }
-  } }
-  w.eval(await source('popup.js'))
-  await delay(5)
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].action, 'read')
-  assert.equal(el('state').textContent, '未连接')
-  assert.equal(el('model').textContent, 'Nano Banana 3')
-  assert.equal(el('project').textContent, '林间')
-  assert.equal(el('output').textContent, '16:9   ·   1 张')
-  el('toggle').click()
-  await delay(5)
-  assert.equal(requests.at(-1).tabId, 8)
-  assert.equal(el('toggle').getAttribute('aria-checked'), 'true')
-  assert.equal(el('state').textContent, '已连接')
-  data.info.directMode = false
-  data.info.canPrepare = true
-  await w.update()
-  assert.match(el('notice').textContent, /自动切换/)
-  data.busy = true
-  await w.update()
-  assert.equal(el('state').textContent, '生成中')
-  data.busy = false
-  data.paused = true
-  data.ready = false
-  data.info = null
-  await w.update()
-  assert.equal(el('state').textContent, '已暂停')
-  assert.match(el('notice').textContent, /自动恢复/)
-  assert.equal(el('toggle').getAttribute('aria-checked'), 'true')
-  data.paused = false
-  await w.update()
-  assert.match(el('notice').textContent, /开关保持开启/)
-  el('toggle').click()
-  await delay(5)
-  assert.equal(el('state').textContent, '未连接')
-  data = {}
-  await w.update()
-  assert.ok(el('toggle').disabled && el('details').hidden)
-  assert.match(el('notice').textContent, /打开 Google Flow/)
-})
-
-test('all toolbar icons are PNGs at the declared sizes', async () => {
-  const m = JSON.parse(await source('manifest.json'))
-  assert.deepEqual(m.action.default_icon, m.icons)
-  for (const [size, file] of Object.entries(m.icons)) {
-    const data = await readFile(new URL('../extension/' + file, import.meta.url))
-    assert.equal(data.toString('ascii', 1, 4), 'PNG')
-    assert.equal(data.readUInt32BE(16), +size)
-    assert.equal(data.readUInt32BE(20), +size)
-  }
 })
 
 test('API setting mismatch rejects the request before filling the editor', async t => {

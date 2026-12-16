@@ -9,6 +9,9 @@ import (
 
 func isolatedHome(t *testing.T) {
 	t.Helper()
+	oldDisconnect := disconnectLegacy
+	disconnectLegacy = noConnection
+	t.Cleanup(func() { disconnectLegacy = oldDisconnect })
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/zsh")
@@ -30,8 +33,8 @@ func TestMacRegistration(t *testing.T) {
 	if err != nil || strings.Count(string(data), "NanoFlow/bin") != 1 {
 		t.Fatal(err, string(data))
 	}
-	if len(registeredHosts()) != 2 {
-		t.Fatal("missing registration")
+	if len(registeredHosts()) != 0 {
+		t.Fatal("unexpected registration")
 	}
 	if _, err := uninstall(noConnection); err != nil {
 		t.Fatal(err)

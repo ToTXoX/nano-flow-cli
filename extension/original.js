@@ -1,6 +1,9 @@
 // Runs in the page world because Flow creates and clicks a detached download
 // link. Arm only for the specific original-size menu action marked by flow.js.
 (() => {
+  const installed = Symbol.for('nano-flow.original')
+  if (document[installed]) return
+  document[installed] = true
   let pending
   document.addEventListener('click', event => {
     const option = event.target.closest?.('button[role="menuitem"][data-flow-original]')

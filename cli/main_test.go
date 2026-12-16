@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/png"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,16 +20,26 @@ func TestProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	in, tx := io.Pipe()
-	defer tx.Close()
-	rx, out := io.Pipe()
-	defer rx.Close()
 	done := make(chan error, 1)
-	go func() { done <- serve(l, in, out) }()
-	ready, err := readFrame(rx, 1024)
-	if err != nil || string(ready) != `{"ready":true}` {
-		t.Fatal(err, string(ready))
-	}
+	started := make(chan Request, 1)
+	finish := make(chan struct{})
+	var pic bytes.Buffer
+	png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 1)))
+	go func() {
+		done <- serve(l, func(ctx context.Context, q Request, send func(Reply)) error {
+			if q.Method == "prepare" {
+				send(Reply{ID: q.ID, Status: json.RawMessage(`{"directMode":true}`)})
+				return nil
+			}
+			started <- q
+			<-finish
+			for i := 1; i <= 2; i++ {
+				send(Reply{ID: q.ID, Index: i, Count: 2, Original: true, Data: pic.Bytes()})
+			}
+			send(Reply{ID: q.ID, Count: 2, Done: true})
+			return nil
+		})
+	}()
 	p, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -38,13 +48,6 @@ func TestProtocol(t *testing.T) {
 	p.SetDeadline(time.Now().Add(3 * time.Second))
 	prepare := Request{ID: "prep", Method: "prepare"}
 	if err = sendJSON(p, prepare); err != nil {
-		t.Fatal(err)
-	}
-	frame, err := readFrame(rx, 1000)
-	if err != nil || !bytes.Contains(frame, []byte("prepare")) {
-		t.Fatal(err, string(frame))
-	}
-	if err = sendJSON(tx, Reply{ID: prepare.ID, Status: json.RawMessage(`{"directMode":true}`)}); err != nil {
 		t.Fatal(err)
 	}
 	if status, err := receive(p, prepare, "", nil); err != nil || status["directMode"] != true {
@@ -63,9 +66,8 @@ func TestProtocol(t *testing.T) {
 	}
 	c := dial("a")
 	defer c.Close()
-	raw, err := readFrame(rx, 1000)
-	if err != nil || !bytes.Contains(raw, []byte("纸船")) {
-		t.Fatal(err, string(raw))
+	if q := <-started; q.Prompt != "纸船" {
+		t.Fatal(q)
 	}
 	second := dial("b")
 	defer second.Close()
@@ -82,13 +84,7 @@ func TestProtocol(t *testing.T) {
 	if err = disconnectClient(stop); err == nil || failure("uninstall", err)["code"] != "BUSY" {
 		t.Fatal("uninstall interrupted an active generation", err)
 	}
-	var pic bytes.Buffer
-	png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 1)))
-	sendJSON(tx, Reply{ID: "stale", Error: "stale"})
-	for i := 1; i <= 2; i++ {
-		sendJSON(tx, Reply{ID: "a", Index: i, Count: 2, Original: true, Data: pic.Bytes()})
-	}
-	sendJSON(tx, Reply{ID: "a", Count: 2, Done: true})
+	close(finish)
 	dir := t.TempDir()
 	result, err := receive(c, Request{ID: "a", Method: "generate"}, filepath.Join(dir, "图片.png"), nil)
 	if err != nil || result["count"] != 2 {
@@ -104,7 +100,7 @@ func TestProtocol(t *testing.T) {
 			t.Fatal("overwrote existing path")
 		}
 	}
-	tx.Close()
+	l.Close()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

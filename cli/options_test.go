@@ -66,29 +66,15 @@ func TestImageParts(t *testing.T) {
 	}
 }
 
-func TestNativeRequestChunks(t *testing.T) {
-	var wire, raw bytes.Buffer
-	q := Request{ID: "a", Method: "generateWithOptions", Prompt: "竖版", Ratio: "9:16", References: []reference{{MimeType: "image/png", Data: bytes.Repeat([]byte{3}, 2<<20)}}}
-	if err := sendRequest(&wire, q); err != nil {
+func TestLargeReferenceFrame(t *testing.T) {
+	var wire bytes.Buffer
+	q := Request{ID: "a", Method: "generateWithOptions", Prompt: "竖版", References: []reference{{MimeType: "image/png", Data: bytes.Repeat([]byte{3}, 2<<20)}}}
+	if err := sendJSON(&wire, q); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; ; i++ {
-		frame, err := readFrame(&wire, 1<<20)
-		var msg struct {
-			ID, Method, Data string
-			Index            int
-			Last             bool
-		}
-		if err != nil || json.Unmarshal(frame, &msg) != nil || msg.ID != q.ID || msg.Method != "requestChunk" || msg.Index != i {
-			t.Fatal(i, err)
-		}
-		raw.WriteString(msg.Data)
-		if msg.Last {
-			break
-		}
-	}
-	expected, _ := json.Marshal(q)
-	if !bytes.Equal(raw.Bytes(), expected) || wire.Len() != 0 {
+	raw, err := readFrame(&wire, maxRequestBytes)
+	var got Request
+	if err != nil || json.Unmarshal(raw, &got) != nil || !bytes.Equal(got.References[0].Data, q.References[0].Data) {
 		t.Fatal("incomplete transfer")
 	}
 }
