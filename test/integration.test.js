@@ -33,13 +33,13 @@ function port() {
     disconnect() { this.closed = true; this.onDisconnect.emit() }
   }
 }
-async function loadBackground(chrome) {
+async function loadBackground(chrome, clock = { setTimeout, clearTimeout }) {
   const sender = { id: 'test', url: 'chrome-extension://test/popup.html' }
   Object.assign(chrome.runtime, { id: sender.id, onMessage: event(), getURL: () => sender.url })
   let active
   chrome.tabs.query = async () => [active]
   chrome.tabs.sendMessage ||= async () => ({ project: 'Google Flow - test' })
-  vm.runInNewContext(await source('background.js'), { chrome, setTimeout })
+  vm.runInNewContext(await source('background.js'), { chrome, ...clock })
   return async (tab, action = 'connect', from = sender) => {
     active = tab
     let response
@@ -75,6 +75,180 @@ test('only the bound tab is used, with an explicit off switch', async () => {
   await panel({ id: 8, url }, 'disconnect')
   assert.ok(host.closed && page.closed)
   assert.equal(badge, '')
+})
+
+// Exercise the background worker with independent tab and host lifetimes.
+// Timers have a manual clock so backoff and stale callbacks are deterministic.
+async function connectionFixture() {
+  const host = port(), pages = [], timers = new Map()
+  const tab = { id: 8, url, status: 'complete' }
+  const clock = {
+    setTimeout(fn, ms) {
+      const timer = { fn, ms }
+      timers.set(timer, timer)
+      return timer
+    },
+    clearTimeout(timer) { timers.delete(timer) }
+  }
+  let badge, hosts = 0
+  const chrome = {
+    runtime: { connectNative() { hosts++; return host }, getManifest: () => ({ version: 'test' }) },
+    action: { setBadgeText(v) { badge = v.text }, setBadgeBackgroundColor() {}, setTitle() {} },
+    tabs: {
+      onRemoved: event(), onUpdated: event(), get: async () => ({ ...tab }),
+      connect(id, options) {
+        assert.equal(id, tab.id)
+        assert.equal(options.name, key)
+        const page = port()
+        pages.push(page)
+        return page
+      }
+    }
+  }
+  const panel = await loadBackground(chrome, clock)
+  await panel(tab)
+  await host.onMessage.emit({ ready: true })
+  const ready = () => pages.at(-1).onMessage.emit({ ready: true })
+  await ready()
+  assert.equal(badge, 'ON')
+  return {
+    tab, pages, host, timers, ready, chrome, badge: () => badge, hostCount: () => hosts,
+    read: () => panel(tab, 'read'), off: () => panel(tab, 'disconnect'),
+    message: (method, id = 'a') => host.onMessage.emit({ method, id }),
+    update(change) { Object.assign(tab, change); return chrome.tabs.onUpdated.emit(tab.id, change, { ...tab }) },
+    fire(ms) {
+      const timer = [...timers.keys()].find(timer => timer.ms === ms)
+      assert.ok(timer, 'missing timer ' + ms)
+      timers.delete(timer)
+      return timer.fn()
+    }
+  }
+}
+
+test('detail pauses the same binding, rejects generation and resumes at home', async () => {
+  const f = await connectionFixture()
+  await f.update({ url: url + '/edit/image-1?view=large' })
+  await f.update({ url: url + '/edit/image-2' })
+  const state = await f.read()
+  assert.ok(state.connected && state.paused && !state.ready)
+  assert.equal(f.pages.length, 1)
+  assert.ok(f.pages[0].closed && !f.host.closed)
+  await f.message('status')
+  assert.equal(f.host.messages.at(-1).status.paused, true)
+  await f.message('generate')
+  assert.match(f.host.messages.at(-1).error, /返回项目主页/)
+  await f.update({ url: url + '?tab=all' })
+  await f.ready()
+  assert.equal((await f.read()).ready, true)
+  assert.equal(f.hostCount(), 1)
+  assert.equal(f.badge(), 'ON')
+  assert.equal(f.pages[1].messages.length, 0)
+  await f.message('status', 'b')
+  await f.pages[1].onMessage.emit({ id: 'b', status: { count: 1 } })
+  assert.equal(f.host.messages.at(-1).status.count, 1)
+})
+
+test('refresh keeps host alive, waits for the new document and ignores stale ports', async () => {
+  const f = await connectionFixture()
+  await f.update({ status: 'loading' })
+  f.pages[0].disconnect()
+  await f.fire(250)
+  await f.message('status')
+  assert.equal(f.host.messages.at(-1).status.ready, false)
+  assert.equal(f.pages.length, 1)
+  await f.update({ status: 'complete' })
+  await f.pages[0].onMessage.emit({ ready: true })
+  assert.equal((await f.read()).ready, false)
+  await f.ready()
+  f.pages[0].disconnect()
+  assert.equal(f.pages.length, 2)
+  assert.equal(f.timers.size, 0)
+  assert.equal(f.hostCount(), 1)
+  assert.equal(f.badge(), 'ON')
+})
+
+test('transient disconnect retries, including a missing handshake, without replaying a job', async () => {
+  const f = await connectionFixture()
+  await f.message('generate')
+  f.pages[0].disconnect()
+  assert.match(f.host.messages[0].error, /避免重复生成/)
+  await f.fire(250)
+  await f.fire(5000)
+  await f.fire(500)
+  await f.ready()
+  await f.pages[0].onMessage.emit({ id: 'a', done: true })
+  assert.equal(f.host.messages.length, 1)
+  assert.equal(f.pages[2].messages.length, 0)
+  assert.equal((await f.read()).busy, false)
+  assert.equal(f.hostCount(), 1)
+  await f.message('status', 'b')
+  await f.fire(8000)
+  assert.equal(f.host.messages.at(-1).id, 'b')
+  assert.ok(f.host.messages.at(-1).error)
+  await f.fire(250)
+  await f.ready()
+  assert.equal(f.badge(), 'ON')
+})
+
+test('discarded tab waits for restoration, switching account or project ends the binding', async () => {
+  for (const destination of [url.replace('u/1/', 'u/2/'), url + '-other', 'https://example.org/']) {
+    const f = await connectionFixture()
+    await f.update({ discarded: true })
+    assert.equal(f.timers.size, 0)
+    assert.ok((await f.read()).connected)
+    await f.update({ discarded: false, status: 'complete' })
+    await f.ready()
+    assert.equal(f.badge(), 'ON')
+    await f.update({ url: destination })
+    assert.ok(f.host.closed)
+    await f.update({ url })
+    assert.equal((await f.read()).connected, false)
+    assert.equal(f.pages.length, 2)
+  }
+})
+
+test('OFF and tab removal invalidate even an in-flight reconnect lookup', async () => {
+  for (const off of [true, false]) {
+    const f = await connectionFixture()
+    let resume
+    f.chrome.tabs.get = () => new Promise(resolve => { resume = resolve })
+    f.pages[0].disconnect()
+    const pending = f.fire(250)
+    if (off) await f.off()
+    else await f.chrome.tabs.onRemoved.emit(f.tab.id)
+    resume(f.tab)
+    await pending
+    assert.ok(f.host.closed)
+    assert.equal(f.pages.length, 1)
+    assert.equal(f.timers.size, 0)
+    assert.equal(f.badge(), '')
+  }
+})
+
+test('a reference request split across page connections never reaches the new document', async () => {
+  const f = await connectionFixture()
+  const part = { method: 'requestChunk', id: 'a' }
+  await f.host.onMessage.emit({ ...part, index: 0, data: '{"method":"generateWithOptions",' })
+  f.pages[0].disconnect()
+  await f.fire(250)
+  await f.ready()
+  await f.host.onMessage.emit({ ...part, index: 1, data: '"id":"a"}', last: true })
+  assert.match(f.host.messages.at(-1).error, /未提交/)
+  assert.equal(f.pages[1].messages.length, 0)
+  assert.equal(f.badge(), 'ON')
+})
+
+test('native host exit is distinct from a page failure and cancels page retries', async () => {
+  const f = await connectionFixture()
+  f.pages[0].disconnect()
+  f.host.disconnect()
+  const state = await f.read()
+  assert.equal(state.connected, false)
+  assert.match(state.error, /本机宿主已退出/)
+  assert.equal(f.timers.size, 0)
+  await f.update({ status: 'complete' })
+  assert.equal(f.hostCount(), 1)
+  assert.equal(f.pages.length, 1)
 })
 
 async function fixture(t) {
@@ -181,6 +355,7 @@ async function fixture(t) {
   w.eval(await source('flow.js'))
   await w.chrome.runtime.onConnect.emit(connection)
   const host = port(), page = port()
+  t.after(() => host.disconnect())
   state.calls = []
   state.tabUrl = url
   const chrome = {
@@ -735,6 +910,16 @@ test('popup follows live project data and only changes connection on demand', as
   await w.update()
   assert.equal(el('state').textContent, '生成中')
   data.busy = false
+  data.paused = true
+  data.ready = false
+  data.info = null
+  await w.update()
+  assert.equal(el('state').textContent, '已暂停')
+  assert.match(el('notice').textContent, /自动恢复/)
+  assert.equal(el('toggle').getAttribute('aria-checked'), 'true')
+  data.paused = false
+  await w.update()
+  assert.match(el('notice').textContent, /开关保持开启/)
   el('toggle').click()
   await delay(5)
   assert.equal(el('state').textContent, '未连接')

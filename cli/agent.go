@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const version = "0.7.3"
+const version = "0.7.4"
 const usage = `Nano Flow · local Google Flow image generation
 
   flow setup --json           Install this bundle for the current user

@@ -6,10 +6,10 @@ let state, refreshTimer, feedbackTimer, request = 0
 
 function render(data) {
   state = data
-  const { connected, ready, info, busy, key, error } = data
-  const phase = error ? 'error' : busy ? 'busy' : ready ? 'on' : connected ? 'pending' : 'off'
+  const { connected, ready, paused, info, busy, key, error } = data
+  const phase = error ? 'error' : paused ? 'paused' : busy ? 'busy' : ready ? 'on' : connected ? 'pending' : 'off'
   document.body.dataset.state = phase
-  $('state').textContent = { error: '连接失败', busy: '生成中', on: '已连接', pending: '连接中', off: '未连接' }[phase]
+  $('state').textContent = { error: '连接失败', busy: '生成中', on: '已连接', pending: '连接中', paused: '已暂停', off: '未连接' }[phase]
   toggle.disabled = !connected && !info
   toggle.setAttribute('aria-checked', String(!!connected))
   toggle.title = connected ? '断开本机连接' : '允许本机 CLI 调用当前项目'
@@ -18,7 +18,9 @@ function render(data) {
   $('details').hidden = !info
 
   let note = error || ''
-  if (!note && !key) note = '请先打开 Google Flow 项目，再开启连接。'
+  if (!note && paused) note = '正在查看图片，返回项目主页后自动恢复。'
+  else if (!note && connected && !ready) note = '正在连接项目主页，开关保持开启。'
+  else if (!note && !key) note = '请先打开 Google Flow 项目，再开启连接。'
   else if (!note && !info) note = '请刷新项目页，再打开扩展。'
   else if (!note && busy) note = '正在等待图片，断开连接将中止回传。'
   else if (!note && info.draft) note = '提示框中有草稿，请先处理后再生成。'
@@ -50,7 +52,7 @@ async function update(action = 'read') {
   } catch {
     if (seq === request) render({ error: '扩展连接已中断，请重新打开扩展。' })
   }
-  if (seq === request) refreshTimer = setTimeout(update, state?.connected && !state.ready ? 300 : 1500)
+  if (seq === request) refreshTimer = setTimeout(update, state?.connected && !state.ready && !state.paused ? 300 : 1500)
 }
 
 toggle.addEventListener('click', () => update(state.connected ? 'disconnect' : 'connect'))
