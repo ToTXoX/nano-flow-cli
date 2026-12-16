@@ -169,9 +169,9 @@ func (h *apiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "INVALID_ARGUMENT", "不支持流式生成。")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	if err != nil {
-		apiError(w, 413, "INVALID_ARGUMENT", "无效请求或超过 128 KiB。")
+		apiError(w, 413, "INVALID_ARGUMENT", "无效请求或超过 18 MiB。")
 		return
 	}
 	req, err := parseImageRequest(body, model)
@@ -207,10 +207,10 @@ func checkSettings(status map[string]any, req imageRequest) (string, string, err
 	if status["count"] != float64(1) {
 		return "", "", errors.New("API 每次只生成一张，请先在 Flow 选择 x1。")
 	}
-	model, ratio := pageModel(settings)
-	if req.Ratio != "" && ratio != req.Ratio {
-		return "", "", fmt.Errorf("请先在 Flow 将比例设为 %s，未提交。", req.Ratio)
+	if err := validateOptions(req.Ratio, req.References); err != nil {
+		return "", "", err
 	}
+	model, _ := pageModel(settings)
 	if model == nil {
 		return "", "", errors.New("请先在 Flow 选择 Nano Banana 图片模型。")
 	}
@@ -220,6 +220,7 @@ func checkSettings(status map[string]any, req imageRequest) (string, string, err
 func pageModel(settings string) (*imageModel, string) {
 	label := strings.TrimSpace(strings.TrimPrefix(settings, "🍌"))
 	aspect := ""
+	label = strings.Replace(label, "crop_square", "crop_1_1", 1)
 	if ratio := crop.FindStringSubmatch(label); len(ratio) == 3 {
 		label = strings.TrimSpace(strings.SplitN(label, ratio[0], 2)[0])
 		aspect = ratio[1] + ":" + ratio[2]
@@ -237,6 +238,9 @@ func pageModel(settings string) (*imageModel, string) {
 func generationSettings(ctx context.Context, req imageRequest, run func([]string) (map[string]any, error)) (string, string, error) {
 	status, err := run([]string{"status"})
 	if err != nil {
+		return "", "", err
+	}
+	if err := requireOriginal(status); err != nil {
 		return "", "", err
 	}
 	if status["canPrepare"] == true && status["draft"] == false {
@@ -262,6 +266,8 @@ func generateViaFlow(ctx context.Context, req imageRequest) (imageResult, error)
 		return out, err
 	}
 	q.Prompt = req.Prompt
+	q.outputMime = req.OutputMime
+	q.setOptions(req.Ratio, req.References)
 	q.ExpectedSettings = settings
 	out.ID = q.ID
 	out.Model = actual

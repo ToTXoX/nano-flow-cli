@@ -1,6 +1,6 @@
 # Nano Flow
 
-让本机 Agent 用你登录的 Google Flow 项目生图，返回 PNG。Windows x64、macOS Apple Silicon 和 Intel 各有独立包。只需要 Chrome 或 Edge 以及包内的程序和扩展，无需 MCP、Node.js 或常驻 HTTP 服务。
+让本机 Agent 用你登录的 Google Flow 项目生图，返回 Flow 原图。Windows x64、macOS Apple Silicon 和 Intel 各有独立包。只需要 Chrome 或 Edge 以及包内的程序和扩展，无需 MCP、Node.js 或常驻 HTTP 服务。
 
 ## 交给 Agent 安装
 
@@ -45,22 +45,29 @@
 
 ```sh
 flow doctor --json
-flow generate "一只蓝色纸船" -o ./boat.png
+flow generate "一只蓝色纸船"
+flow generate "参考这只纸船的折痕，放到清晨的湖面上" --ratio 9:16 --reference ./boat.png -o ./lake.png
 ```
 
-生成可能消耗 Flow 额度。CLI 和 API 会在生成前按需收起智能体侧栏、关闭“Flow 智能体”，并将视频模式切换为图片模式。切换后保持直接生图模式，沿用网页记住的图片模型、比例和张数。用户只要一张时，请先确认网页为 **x1**。
+生成可能消耗 Flow 额度。CLI 和 API 会在生成前按需收起智能体侧栏、关闭“Flow 智能体”，并将视频模式切换为图片模式。切换后保持直接生图模式，沿用网页记住的图片模型和张数。用户只要一张时，请先确认网页为 **x1**。
+
+从 v0.7.3 起，CLI 和 API 都通过 Flow 的「下载 → 原始大小」获取文件。结果卡片仅用于识别新图。无法取得原图时会报错，不会回退到预览图，也不会重新生成。`flow status` 中的 `originalImages: true` 表示扩展支持原图。更新时请一起更换客户端、本机宿主和扩展，重启 API 并刷新项目页。
+
+- `--ratio 9:16`（也可写 `--aspect-ratio`）让扩展自动选择网页里的宽高比。省略则沿用当前设置。比例以模型菜单为准，无法选择时会停止。成功切换后网页保留新比例。
+- `--reference ./boat.png`（也可写 `--ref`）可以重复传入。最多 4 张 PNG、JPEG 或 WebP，合计不超过 12 MiB。只传有权上传的图片。原文件内容会上传至 Google Flow，可能留在项目中，即使随后生成失败。未确认素材添加成功时不会提交，请先检查提示框。
+- 两个参数都可单独使用。图片路径只由 CLI 读取，HTTP 客户端须传图片数据。
 
 `flow status`、`flow doctor --json`、`flow api info` 和打开扩展面板都不会切换模式。智能体模式下图片设置可能不可见。可选的 `flow prepare --json` 会切换模式并返回当前设置，不填写提示词、不生成图片。已有草稿或参考素材时会停止。若切换过程中断开连接、切换项目或无法确认控件，扩展也会停止。
 
 1. 打开 [Google Flow](https://flow.google.com/) 的目标项目，选择“所有媒体”并保持在顶部。先处理提示框中的草稿和参考素材。
-2. 选择模型、比例和张数，检查费用。生成命令沿用页面设置。如果选了 x2，会提交一次请求并等待两张图。
+2. 选择模型和张数，检查费用。未传比例时使用页面设置。如果选了 x2，会提交一次请求并等待两张图。
 3. 在项目页点击橙色纸船图标 **Flow CLI**，核对弹窗里的项目、模型和输出规格，再打开连接开关。出现 **已连接** 和 **ON** 后，本机同一系统账户下的程序都能发起生成。浏览器会自动启动一个本机进程。
 4. 点击图标只会打开面板，查看状态不会改变连接。点底部命令可以复制，点「查看项目」可以回到已绑定的标签页。关闭开关、刷新、在已绑定的标签页离开项目或关闭该页都会断开连接。先调用状态命令确认项目和张数。生图时保持该页面打开，不要同时编辑提示词或切换页面。生成可能消耗 Flow 点数。
 5. `flow status` 中的 `autoSubmit: true` 表示当前扩展支持自动提交。`flow generate` 会自动点击一次“开始生成”，等待新图片并传回 CLI。无需手动点击。若按钮被遮挡、项目切换或设置发生变化，扩展会停止，避免误提交。
 
 CLI 和 API 都会在点击前记录已有图片，提交后跟踪新卡片和媒体 ID。标题大小写或末尾句号变化不影响匹配。Flow 改写标题时，扩展也能通过生成中的卡片追踪结果。如果提交前页面没有媒体卡片、设置为 x1，且提交后提示框已清空、只有一张新图持续出现至少一秒，扩展也可直接回传这张图。等待期间请保持项目页打开，避免同时手动生成或切换项目。若无法确认图片归属，扩展会报错，不会自动重试。
 
-未设置 PATH 时使用 `.\flow.exe` 或 `./flow` 代替 `flow`。省略 `-o` 时写入当前目录，以随机文件名保存。多张结果按返回顺序命名为 `boat.png`、`boat-2.png` 等。请使用空闲文件名，默认不覆盖。保存网页结果图块的实际像素，统一输出 PNG，单张上限 20 MiB。
+未设置 PATH 时使用 `.\flow.exe` 或 `./flow` 代替 `flow`。**省略 `-o` 可保留原文件字节和元数据**，在当前目录自动保存为 `flow-<请求 ID>.jpg` 或 `.png`。指定 `-o boat.png`、`.jpg` 或 `.jpeg` 时，仅当格式不同时按原始宽高转码，转码可能丢失元数据，JPEG 编码有损。多张结果按顺序命名为 `boat.png`、`boat-2.png` 等。请使用空闲文件名，默认不覆盖。每张原文件上限 20 MiB，每边最多 8192 像素。
 
 成功时退出码为 0，标准输出为一行 JSON。例如单张结果可能如下。
 
@@ -72,7 +79,7 @@ CLI 和 API 都会在点击前记录已有图片，提交后跟踪新卡片和�
 
 ## Nano Banana API 兼容模式
 
-已有程序或技能可以继续用 Google Gen AI SDK。开发时把客户端的服务地址和密钥换成本机配置，发布时切回 Google。仅实现 [Nano Banana 文生图](https://ai.google.dev/gemini-api/docs/image-generation) 和 [generateContent](https://ai.google.dev/api/generate-content) 的同步单轮子集。此项目独立于 Google。
+已有程序或技能可以继续用 Google Gen AI SDK。开发时把客户端的服务地址和密钥换成本机配置，发布时切回 Google。仅实现 [Nano Banana 图片生成](https://ai.google.dev/gemini-api/docs/image-generation) 和 [generateContent](https://ai.google.dev/api/generate-content) 的同步单轮子集。此项目独立于 Google。
 
 ### 查询 Model ID 和接入信息
 
@@ -131,8 +138,8 @@ node examples/nano-banana.mjs "白色背景上的一只纸船"
 | --- | --- |
 | `GET /v1beta/models` | 列出本机识别的模型名，不触发生图 |
 | `GET /v1beta/models/{model}` | 查询某个兼容名称 |
-| `POST /v1beta/models/{model}:generateContent` | 输入 `contents[0].parts[].text`，读取 `candidates[0].content.parts[0].inlineData.data` |
-| `POST /v1beta/interactions` | 输入 `model` 和 `input`（字符串或 text 块数组），读取 `steps[0].content[0].data` 或 SDK 的 `output_image.data` |
+| `POST /v1beta/models/{model}:generateContent` | 在 `contents[0].parts` 传 `text` 和可选的 `inlineData`，读取 `candidates[0].content.parts[0].inlineData.data` |
+| `POST /v1beta/interactions` | 输入 `model` 和 `input`（字符串或 text、image 块数组），读取 `steps[0].content[0].data` 或 SDK 的 `output_image.data` |
 
 例如，下面是发给 `/v1beta/models/gemini-3.1-flash-image:generateContent` 的 JSON 请求体。
 
@@ -143,9 +150,11 @@ node examples/nano-banana.mjs "白色背景上的一只纸船"
 }
 ```
 
+使用参考图时，在上述 `parts` 数组中加入 `{"inlineData":{"mimeType":"image/png","data":"<Base64>"}}`。保留描述目标的文字块。`interactions` 对应的 `input` 可传 `[{"type":"text","text":"把纸船放到湖面上"},{"type":"image","mime_type":"image/png","data":"<Base64>"}]`。将 `<Base64>` 换为纯 Base64 字符串，不带 data URL 前缀。两种接口都不读取本机路径或远程 URL。
+
 - 模型名用于兼容已有调用，不会自动切换网页模型。可使用 `gemini-nano-banana-3`、`gemini-3.1-flash-image-preview`、`gemini-3-pro-image-preview` 等。实际模型见响应头 `X-Flow-Model` 和响应的 `modelVersion` 或 `model`。如果必须使用指定模型，先在网页选好。
-- 每次只提交一张，返回 Base64 PNG。接口在内存中处理图片，文件由客户端保存。提示词和生成结果会保留在当前 Flow 项目中。提示词最长 10000 字符，请求体上限 128 KiB。
-- 可用 `imageConfig.aspectRatio` 或 `response_format.aspect_ratio` 校验比例，不符时不提交。比例省略时沿用网页设置。支持 `IMAGE` 或 `TEXT` 与 `IMAGE` 的组合，结果只包含图片。不支持指定分辨率、参考图编辑、多轮会话、工具、流式或批量任务。
+- 每次只提交一张，默认返回原文件的 Base64。按 `inlineData.mimeType` 或 `mime_type` 识别 JPEG 或 PNG。仅在需要转码时指定 `generationConfig.imageConfig.mimeType` 或 `response_format.mime_type` 为 `image/png` 或 `image/jpeg`，宽高保持不变。接口在内存中处理图片，文件由客户端保存。提示词和生成结果会保留在当前 Flow 项目中。提示词最长 10000 字符，含 Base64 的请求体上限 18 MiB。
+- 可用 `imageConfig.aspectRatio` 或 `response_format.aspect_ratio` 自动设置比例，无法应用时不提交。比例省略时沿用网页设置。支持 `IMAGE` 或 `TEXT` 与 `IMAGE` 的组合，结果只包含图片。不支持指定分辨率、多轮会话、工具、流式或批量任务。
 - 错误采用 `error.code`、`error.status`、`error.message`。401 表示密钥不匹配，409 表示接口忙。400 请查看参数或连接状态。若在提交后超时或中断，先检查项目，避免重复生成。
 
 ## 自动点击权限

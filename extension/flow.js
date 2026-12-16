@@ -21,7 +21,9 @@
   const label = el => clean(el.getAttribute('aria-label') || el.getAttribute('title') || text(el))
   const enabled = el => el && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
   const media = () => [...document.querySelectorAll(tileSelector)]
-  const hasDraft = el => !!text(el) || !!el?.querySelector('img,[contenteditable="false"]')
+  const ingredients = el => [...(el?.closest('flow-base-prompt-box')?.querySelectorAll('flow-ingredient-chip') || [])]
+  const hasInput = el => !!text(el) || !!el?.querySelector('img,[contenteditable="false"]')
+  const hasDraft = el => hasInput(el) || ingredients(el).length > 0
   let job
 
   // Only close the agent header. Other dialogs and library panels also use "Close".
@@ -49,6 +51,7 @@
     return {
       connected: true,
       autoSubmit: true,
+      originalImages: true,
       version: chrome.runtime.getManifest().version,
       project: document.title,
       directMode: isDirect,
@@ -155,22 +158,171 @@
     checkEmpty()
   }
 
-  async function png(img) {
-    const url = new URL(img.currentSrc || img.src)
-    if (url.origin !== location.origin || !['https:', 'blob:'].includes(url.protocol))
-      throw new Error('图片来源已变化，请在项目中查看结果。')
-    // Capture the loaded pixels before Flow recycles or replaces the grid tile.
-    const canvas = document.createElement('canvas')
-    canvas.width = img.naturalWidth
-    canvas.height = img.naturalHeight
-    canvas.getContext('2d').drawImage(img, 0, 0)
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
-    if (!blob?.size || blob.size > 20 * 1024 * 1024) throw new Error('图片为空或超过 20 MiB。')
+  const ratioPattern = /(?:crop_|aspect_ratio_)?(\d{1,2})\s*[_:：/]\s*(\d{1,2})(?!\d)|crop_square/i
+  function ratioOf(value) {
+    const m = value.match(ratioPattern)
+    return !m ? '' : m[1] ? m[1] + ':' + m[2] : '1:1'
+  }
+
+  async function selectRatio(ratio, original) {
+    if (!ratio || ratioOf(original) === ratio) return
+    const trigger = () => one('.cdk-overlay-container flow-aspect-ratio-menu button')
+    const items = () => all('.cdk-overlay-container button[role="menuitemradio"]')
+      .filter(b => ratioOf(text(b)) || ratioOf(label(b)))
+    const unchanged = () => {
+      checkEmpty()
+      if (!direct() || text(setting()) !== original) throw new Error('切换比例前网页设置已变化，未提交。')
+    }
+    unchanged()
+    if (!trigger() && enabled(setting())) setting().click()
+    try {
+      const menu = await waitFor(trigger, 3500, '找不到宽高比菜单，未提交。')
+      unchanged()
+      if (!enabled(menu)) throw new Error('宽高比菜单不可用，未提交。')
+      menu.click()
+      const choices = await waitFor(() => items().length && items(), 3500, '未读取到可用比例，未提交。')
+      const value = b => ratioOf(text(b)) || ratioOf(label(b))
+      const matches = choices.filter(b => enabled(b) && value(b) === ratio)
+      if (matches.length !== 1)
+        throw new Error('无法选择比例 ' + ratio + '，当前可选 ' + choices.filter(enabled).map(value).join('、') + '。')
+      unchanged()
+      matches[0].click()
+      await waitFor(() => ratioOf(text(setting())) === ratio, 4000, '未确认所选图片比例，未提交。')
+    } finally {
+      if (!job.signal.aborted && project() === job.key) {
+        for (const el of [items()[0], trigger()]) {
+          if (el?.isConnected) el.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true
+          }))
+        }
+        if (trigger()) one('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')?.click()
+      }
+    }
+    await waitFor(() => !trigger() && !items().length, 3500, '请关闭宽高比菜单。')
+    checkEmpty()
+    const current = text(setting())
+    if (!direct() || ratioOf(current) !== ratio || original.replace(ratioPattern, '') !== current.replace(ratioPattern, ''))
+      throw new Error('切换比例时模型或张数已变化，未提交。')
+  }
+
+  async function referenceFiles(refs) {
+    if (!Array.isArray(refs) || refs.length > 4) throw new Error('最多支持 4 张参考图。')
+    const files = []
+    let size = 0
+    for (const ref of refs) {
+      const type = ref?.mimeType
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(type) || !ref.data)
+        throw new Error('参考图须为 PNG、JPEG 或 WebP。')
+      const binary = atob(ref.data)
+      size += binary.length
+      if (size > 12 * 1024 * 1024) throw new Error('参考图合计超过 12 MiB。')
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
+      const file = new File([bytes], 'reference-' + (files.length + 1) + '.' + type.slice(6), { type })
+      const decoded = await createImageBitmap(file).catch(() => null)
+      if (!decoded) throw new Error('第 ' + (files.length + 1) + ' 张参考图解码失败，未上传。')
+      decoded.close()
+      files.push(file)
+    }
+    return files
+  }
+
+  function referenceSource(chip) {
+    const img = chip.querySelector('flow-image-ingredient-chip img')
+    if (!img?.complete || !img.naturalWidth || chip.querySelector('[role="progressbar"],[aria-busy="true"]')) return ''
+    return img.currentSrc || img.src
+  }
+
+  function sameReferences(field, sources) {
+    const current = ingredients(field)
+    return current.length === sources.length && current.every((chip, i) => referenceSource(chip) === sources[i])
+  }
+
+  async function attachReferences(files, settings) {
+    const sources = []
+    const before = new Set(alerts())
+    const end = Date.now() + 30000
+    for (const file of files) {
+      checkProject()
+      const field = editor()
+      if (!direct() || text(setting()) !== settings || !field || hasInput(field) || !sameReferences(field, sources))
+        throw new Error('上传前项目设置、草稿或素材已变化，未提交。')
+      const transfer = new DataTransfer()
+      transfer.items.add(file)
+      field.focus()
+      field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+      const src = await waitFor(() => {
+        if (alerts().some(s => !before.has(s) && /失败|出错|无法|不支持|error|failed|blocked/i.test(s)))
+          throw new Error('Flow 提示参考图上传失败，未提交。')
+        const current = ingredients(editor())
+        if (current.length > sources.length + 1) throw new Error('检测到额外素材，未提交。')
+        if (current.length === sources.length + 1) return referenceSource(current[current.length - 1])
+      }, end - Date.now(), '未确认参考图已添加到提示框，未提交。请检查 Flow 素材栏。')
+      sources.push(src)
+    }
+    return sources
+  }
+
+  // Only the tile's ID is used. Its img.src is a resized preview.
+  async function originalFile(img) {
+    const id = img.dataset.mediaId
+    const card = img.closest(cardSelector)
+    const menu = () => all('.cdk-overlay-container button[role="menuitem"]')
+    const unique = pattern => {
+      const choices = menu().filter(el => enabled(el) && pattern.test(label(el)))
+      return choices.length === 1 && choices[0]
+    }
+    const checkTile = () => {
+      checkProject()
+      if (!img.isConnected || img.dataset.mediaId !== id || img.closest(cardSelector) !== card)
+        throw new Error('结果卡片已变化，停止下载。')
+    }
+    checkTile()
+    if (!/^[\da-f]{8}/i.test(id) || menu().length) throw new Error('无法确认原图或已有菜单打开，停止下载。')
+    const more = card.querySelectorAll('button.mat-mdc-menu-trigger')
+    if (more.length !== 1 || !enabled(more[0])) throw new Error('未找到结果卡片的下载菜单。')
+    more[0].click()
+    const download = await waitFor(() => unique(/(?:^|\s)(?:下载|download)$/i), 3000, '未找到 Flow 下载入口。')
+    checkTile()
+    download.click()
+    const option = await waitFor(() => unique(/原始大小|原始尺寸|\boriginal(?: size| resolution)?\b/i),
+      3000, '未找到原始大小选项，未返回预览图。')
+    checkTile()
+    const token = id.slice(0, 8) + ':' + crypto.randomUUID()
+    const signal = job.signal
+    const file = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => finish(null), 20000)
+      const abort = () => finish(null)
+      function receive(e) {
+        if (e.detail?.token === token) finish(e.detail.file)
+      }
+      function finish(blob) {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', abort)
+        document.removeEventListener('nano-flow-file', receive)
+        document.dispatchEvent(new CustomEvent('nano-flow-cancel', { detail: token }))
+        if (blob) resolve(blob)
+        else reject(new Error('未收到 Flow 原始文件，请到项目中下载原始大小。'))
+      }
+      document.addEventListener('nano-flow-file', receive)
+      signal.addEventListener('abort', abort, { once: true })
+      option.dataset.flowOriginal = token
+      try { option.click() } finally { delete option.dataset.flowOriginal }
+    })
+    checkProject()
+    if (!['image/jpeg','image/png','application/octet-stream',''].includes(file.type) ||
+        !file.size || file.size > 20 * 1024 * 1024)
+      throw new Error('原图格式无效或超过 20 MiB，请在项目中下载原始大小。')
+    return file
+  }
+
+  async function readOriginal(img) {
+    const file = await originalFile(img)
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(reader.result.split(',')[1])
       reader.onerror = () => reject(reader.error)
-      reader.readAsDataURL(blob)
+      reader.readAsDataURL(file)
     })
   }
 
@@ -181,7 +333,7 @@
   const alerts = () => all('[role="alert"],mat-snack-bar-container').map(text)
 
   // Take the baseline at the final measurement, after the debugger has attached.
-  function watchResults(prompt, expected) {
+  function watchResults(prompt, expected, sources) {
     const initial = new Set(document.querySelectorAll(cardSelector))
     const cardID = card => card.querySelector('flow-image-tile img[data-media-id]')?.dataset.mediaId ||
       card.dataset.mediaId || card.querySelector('flow-image-tile')?.dataset.mediaId
@@ -223,7 +375,7 @@
       }
       // Empty x1 projects have no history to confuse with a sole new result.
       // Wait briefly for competing cards before relying on that signal alone.
-      if (!initial.size && expected === 1 && cards.length === 1 && seen.size === 1 && visible(cards[0]))
+      if (!sources.length && !initial.size && expected === 1 && cards.length === 1 && seen.size === 1 && visible(cards[0]))
         singleSince ||= Date.now()
       else singleSince = 0
       job.wake?.()
@@ -247,7 +399,7 @@
       for (const img of media()) {
         const id = img.dataset.mediaId
         const card = img.closest(cardSelector)
-        if (!eligible(id) || initial.has(card)) continue
+        if (!eligible(id) || initial.has(card) || sources.includes(img.currentSrc || img.src)) continue
         if (img.loading === 'lazy') img.loading = 'eager'
         if (!busy(card) && img.complete && img.naturalWidth && img.naturalHeight) return img
       }
@@ -278,22 +430,27 @@
     }
   }
 
-  async function generate(prompt, send, expectedSettings) {
+  async function generate({ prompt, expectedSettings, aspectRatio, references = [] }, send) {
+    if (aspectRatio && !/^[1-9]\d?:[1-9]\d?$/.test(aspectRatio)) throw new Error('图片比例无效。')
     if (typeof prompt !== 'string' || !clean(prompt) || prompt.length > 10000) throw new Error('请检查提示词。')
+    const files = await referenceFiles(references)
     await prepareImage(!expectedSettings)
     const expected = count()
-    const settings = text(setting())
-    if (expectedSettings && settings !== expectedSettings) throw new Error('API 预检后生成设置已变化，未提交。')
+    const original = text(setting())
+    if (expectedSettings && original !== expectedSettings) throw new Error('API 预检后生成设置已变化，未提交。')
     if (!expected) throw new Error('未识别网页输出张数，未提交。')
+    await selectRatio(aspectRatio, original)
+    const settings = text(setting())
+    const sources = await attachReferences(files, settings)
     const field = editor()
     job.signal.throwIfAborted()
-    if (!direct() || !field || hasDraft(field)) throw new Error('页面或草稿状态已变化。')
+    if (!direct() || !field || hasInput(field) || !sameReferences(field, sources) || text(setting()) !== settings) throw new Error('页面或草稿状态已变化。')
     field.focus()
     if (document.activeElement !== field) throw new Error('提示框未获得焦点，请将项目页切到前台。')
     const data = new DataTransfer()
     data.setData('text/plain', prompt)
     field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
-    if (!hasDraft(field)) document.execCommand('insertText', false, prompt)
+    if (!hasInput(field)) document.execCommand('insertText', false, prompt)
     // ProseMirror updates the DOM before Flow has committed the editor state.
     // Leave time for its input handlers, then verify the live button and draft again.
     await new Promise(resolve => setTimeout(resolve, 900))
@@ -301,7 +458,7 @@
       const btn = submit()
       return text(field) === clean(prompt) && btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true' && btn
     }, 5000, '提示词写入未确认或生成不可用，未点击生成。')
-    if (!direct() || editor() !== field || text(setting()) !== settings || job.key !== project())
+    if (!direct() || editor() !== field || text(setting()) !== settings || !sameReferences(field, sources) || job.key !== project())
       throw new Error('生成设置已变化，未提交。')
 
     job.signal.throwIfAborted()
@@ -309,7 +466,7 @@
     const measure = () => {
       job.signal.throwIfAborted()
       if (project() !== job.key || !direct() || text(setting()) !== settings ||
-          field !== editor() || document.activeElement !== field || text(field) !== clean(prompt) ||
+          field !== editor() || !sameReferences(field, sources) || document.activeElement !== field || text(field) !== clean(prompt) ||
           submit() !== button || button.disabled || button.getAttribute('aria-disabled') === 'true')
         throw new Error('项目、提示词或生成设置已变化，未提交。')
       const rect = button.getBoundingClientRect()
@@ -321,7 +478,7 @@
     measure()
     job.measure = () => {
       const point = measure()
-      job.results = watchResults(prompt, expected)
+      job.results = watchResults(prompt, expected, sources)
       return point
     }
     send({ submit: true })
@@ -333,10 +490,10 @@
     for (let index = 1; index <= expected; index++) {
       const img = await waitFor(results.next, deadline - Date.now(), results.timeout)
       const id = img.dataset.mediaId
-      const data = await png(img)
+      const data = await readOriginal(img)
       checkProject()
       results.confirm(id)
-      send({ index, count: expected, data })
+      send({ index, count: expected, original: true, data })
     }
     send({ done: true, count: expected })
   }
@@ -375,7 +532,7 @@
       }
       if (port.name !== project()) return send({ error: '项目已切换，请重新绑定。' })
       if (msg.method === 'status') return send({ status: status() })
-      if (!['generate', 'prepare'].includes(msg.method) || job) return send({ error: '已有任务执行中，未重复提交。' })
+      if (!['generate', 'generateWithOptions', 'prepare'].includes(msg.method) || job) return send({ error: '已有任务执行中，未重复提交。' })
       job = { id: msg.id, key: port.name, signal: controller.signal }
       try {
         if (msg.method === 'prepare') {
@@ -384,7 +541,7 @@
           if (!direct() || !count()) throw new Error('图片设置已变化，请检查项目。')
           send({ status: { ...status(), busy: false } })
         } else {
-          await generate(msg.prompt, send, msg.expectedSettings)
+          await generate(msg, send)
         }
       } catch (err) {
         send({ error: err.message + (job.submitted ? ' 请先检查项目再决定是否重试。' : '') })

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
@@ -139,25 +141,34 @@ func cli(args []string) (map[string]any, error) {
 	switch {
 	case q.Method == "status" && len(args) == 1:
 	case q.Method == "prepare" && (len(args) == 1 || (len(args) == 2 && args[1] == "--json")):
-	case q.Method == "generate" && (len(args) == 2 || (len(args) == 4 && (args[2] == "-o" || args[2] == "--output"))):
+	case q.Method == "generate" && len(args) >= 2:
 		q.Prompt = strings.TrimSpace(args[1])
 		if q.Prompt == "" || utf8.RuneCountInString(q.Prompt) > 10000 {
 			return nil, errors.New("请输入 1 到 10000 个字符")
 		}
-		path = "flow-" + q.ID + ".png"
-		if len(args) == 4 {
-			path = args[3]
+		path, err = q.parseOptions(args[2:])
+		if err != nil {
+			return nil, err
 		}
-		if !strings.EqualFold(filepath.Ext(path), ".png") {
-			return nil, errors.New("输出路径须使用 .png 后缀")
-		}
-		var err error
 		path, err = filepath.Abs(path)
 		if err != nil {
 			return nil, err
 		}
-		if _, err = os.Lstat(path); !os.IsNotExist(err) {
-			return nil, fmt.Errorf("输出路径不可用或文件已存在，未提交：%s", path)
+		targets := []string{path}
+		if q.outputMime == "" {
+			targets = []string{path + ".jpg", path + ".png"}
+		}
+		for _, file := range targets {
+			if _, err = os.Lstat(file); !os.IsNotExist(err) {
+				return nil, fmt.Errorf("输出路径不可用或文件已存在，未提交：%s", file)
+			}
+		}
+		status, err := cli([]string{"status"})
+		if err != nil {
+			return nil, err
+		}
+		if err = requireOriginal(status); err != nil {
+			return nil, err
 		}
 		if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return nil, err
@@ -166,6 +177,15 @@ func cli(args []string) (map[string]any, error) {
 		return nil, errors.New(usage)
 	}
 	return dispatch(q, path, nil)
+}
+
+const updateOriginal = "当前扩展不支持原图，请更新到 0.7.3 或更高版本，刷新项目并重新连接。"
+
+func requireOriginal(status map[string]any) error {
+	if status["originalImages"] != true {
+		return &commandError{"VERSION_MISMATCH", "UPDATE_EXTENSION", "none", updateOriginal, nil}
+	}
+	return nil
 }
 
 func newRequest(method string) (Request, error) {
@@ -193,7 +213,7 @@ func dispatch(q Request, path string, sink func([]byte)) (map[string]any, error)
 		result, err = receive(conn, q, path, sink)
 	}
 	var known *commandError
-	if err != nil && q.Method == "generate" && !errors.As(err, &known) {
+	if err != nil && (q.Method == "generate" || q.Method == "generateWithOptions") && !errors.As(err, &known) {
 		return nil, &commandError{"SUBMISSION_UNKNOWN", "CHECK_PROJECT", "unknown", err.Error(), nil}
 	}
 	return result, err
@@ -201,6 +221,7 @@ func dispatch(q Request, path string, sink func([]byte)) (map[string]any, error)
 
 func receive(r io.Reader, q Request, path string, sink func([]byte)) (map[string]any, error) {
 	var paths []string
+	var format string
 	received := 0
 	count := 0
 	for {
@@ -242,45 +263,74 @@ func receive(r io.Reader, q Request, path string, sink func([]byte)) (map[string
 			if sink != nil {
 				return nil, nil
 			}
-			return map[string]any{"path": paths[0], "paths": paths, "count": len(paths), "requestId": q.ID, "format": "png"}, nil
+			return map[string]any{"path": paths[0], "paths": paths, "count": len(paths), "requestId": q.ID, "format": format}, nil
 		}
 		if reply.Index != received+1 || reply.Index > count {
 			return nil, errors.New("图片序号无效")
 		}
+		if !reply.Original {
+			return nil, errors.New("扩展未确认返回原图，请在项目中下载原始大小")
+		}
+		data, kind, err := outputImage(reply.Data, q.outputMime)
+		if err != nil {
+			return nil, err
+		}
 		received++
 		if sink != nil {
-			if err := validatePNG(reply.Data); err != nil {
-				return nil, err
-			}
-			sink(reply.Data)
+			sink(data)
 			continue
 		}
-		target := path
-		if reply.Index > 1 {
-			target = fmt.Sprintf("%s-%d.png", strings.TrimSuffix(path, filepath.Ext(path)), reply.Index)
+		if received == 1 {
+			format = kind
+		} else if format != kind {
+			format = "mixed"
 		}
-		if err = savePNG(target, reply.Data); err != nil {
+		ext := filepath.Ext(path)
+		base := strings.TrimSuffix(path, ext)
+		if ext == "" {
+			ext = "." + kind
+			if kind == "jpeg" {
+				ext = ".jpg"
+			}
+		}
+		if reply.Index > 1 {
+			base += fmt.Sprintf("-%d", reply.Index)
+		}
+		target := base + ext
+		if err = saveImage(target, data); err != nil {
 			return nil, &commandError{"SAVE_FAILED", "RECOVER_FROM_PROJECT", "submitted", fmt.Sprintf("已生成，保存失败（已保存 %v）：%v", paths, err), paths}
 		}
 		paths = append(paths, target)
 	}
 }
 
-func validatePNG(data []byte) error {
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width > 8192 || cfg.Height > 8192 {
-		return errors.New("图片格式或尺寸异常")
+// Validate the full file, preserving its exact bytes and metadata by default.
+// Re-encode at the same dimensions only for an explicit format conversion.
+func outputImage(data []byte, want string) ([]byte, string, error) {
+	cfg, kind, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || (kind != "png" && kind != "jpeg") || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || len(data) > 20<<20 {
+		return nil, "", errors.New("原图格式或尺寸异常")
 	}
-	if _, err = png.Decode(bytes.NewReader(data)); err != nil {
-		return err
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", err
 	}
-	return nil
+	if want == "" || want == "image/"+kind {
+		return data, kind, nil
+	}
+	var buf bytes.Buffer
+	switch want {
+	case "image/png":
+		err = png.Encode(&buf, img)
+	case "image/jpeg":
+		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95})
+	default:
+		return nil, "", errors.New("输出格式无效")
+	}
+	return buf.Bytes(), strings.TrimPrefix(want, "image/"), err
 }
 
-func savePNG(path string, data []byte) error {
-	if err := validatePNG(data); err != nil {
-		return err
-	}
+func saveImage(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".flow-*.tmp")
 	if err != nil {
 		return err

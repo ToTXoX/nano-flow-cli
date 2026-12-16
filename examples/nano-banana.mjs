@@ -17,10 +17,11 @@ const ai = new GoogleGenAI({
 const interaction = await ai.interactions.create({
   model: 'gemini-nano-banana-3',
   input: process.argv[2] || '一只纸船漂在湖面上',
-  response_format: { type: 'image', mime_type: 'image/png' }
+  response_format: { type: 'image' }
 })
 const image = interaction.output_image
-if (!image?.data || image.mime_type !== 'image/png') throw new Error('No PNG returned')
-const file = 'boat-' + Date.now() + '.png'
+const suffix = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[image?.mime_type]
+if (!image?.data || !suffix) throw new Error('No supported image returned')
+const file = 'boat-' + Date.now() + suffix
 writeFileSync(file, Buffer.from(image.data, 'base64'), { flag: 'wx' })
 console.log(file)

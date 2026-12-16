@@ -93,6 +93,8 @@ function connect(tab) {
     if (task && task.id === msg.id && (msg.done || msg.error)) current.task = null
     host.postMessage(msg)
   })
+  // Frames arrive in order on a single native port. Never forward a partial request.
+  let chunks
   host.onMessage.addListener(msg => {
     if (binding !== current) return
     if (msg.ready) {
@@ -100,7 +102,22 @@ function connect(tab) {
       return ready()
     }
     if (!current.pageReady) return host.postMessage({ id: msg.id, error: '项目正在连接，请稍后再试。' })
-    if (msg.method === 'generate') {
+    if (msg.method === 'requestChunk') {
+      if (msg.index === 0 && !chunks) chunks = { id: msg.id, parts: [], size: 0 }
+      if (!chunks || chunks.id !== msg.id || msg.index !== chunks.parts.length ||
+          typeof msg.data !== 'string' || !msg.data || (chunks.size += msg.data.length) > 18 * 1024 * 1024)
+        return stop('图片传输不完整，请重新连接')
+      chunks.parts.push(msg.data)
+      if (!msg.last) return
+      try {
+        msg = JSON.parse(chunks.parts.join(''))
+        if (msg.id !== chunks.id || msg.method !== 'generateWithOptions') throw new Error()
+      } catch {
+        return stop('图片传输失败，请重新连接')
+      }
+      chunks = null
+    } else if (chunks) return stop('图片传输中断，请重新连接')
+    if (msg.method === 'generate' || msg.method === 'generateWithOptions') {
       if (current.task) return host.postMessage({ id: msg.id, error: '已有任务执行中。' })
       current.task = { id: msg.id }
     }

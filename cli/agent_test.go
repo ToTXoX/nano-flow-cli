@@ -24,13 +24,13 @@ func TestDoctor(t *testing.T) {
 		value any
 		code  string
 	}{
-		{"version", "0.6.0", "READY"}, {"count", float64(2), "READY"},
-		{"version", "0.5.0", "VERSION_MISMATCH"}, {"autoSubmit", false, "VERSION_MISMATCH"},
+		{"version", "0.7.2", "VERSION_MISMATCH"}, {"count", float64(2), "READY"},
+		{"originalImages", false, "VERSION_MISMATCH"}, {"version", "0.5.0", "VERSION_MISMATCH"}, {"autoSubmit", false, "VERSION_MISMATCH"},
 		{"canPrepare", true, "MODE_SWITCH_REQUIRED"}, {"draft", true, "DRAFT_PRESENT"}, {"busy", true, "BUSY"}, {"count", float64(0), "SETTINGS_UNAVAILABLE"},
 		{"count", float64(5), "SETTINGS_UNAVAILABLE"}, {"directMode", false, "SETTINGS_UNAVAILABLE"},
 		{"editor", false, "SETTINGS_UNAVAILABLE"}, {"submit", false, "SETTINGS_UNAVAILABLE"},
 	} {
-		status := map[string]any{"connected": true, "autoSubmit": true, "version": version, "project": "test", "settings": "Nano Banana 3 crop_16_9 x1", "count": float64(1), "directMode": true, "editor": true, "submit": true, "draft": false}
+		status := map[string]any{"connected": true, "originalImages": true, "autoSubmit": true, "version": version, "project": "test", "settings": "Nano Banana 3 crop_16_9 x1", "count": float64(1), "directMode": true, "editor": true, "submit": true, "draft": false}
 		status[tc.key] = tc.value
 		out := diagnose(hosts, status, nil)
 		if out["code"] != tc.code || out["ready"] != (tc.code == "READY") || out["extensionDetected"] != true {
@@ -56,7 +56,7 @@ func TestReplyErrors(t *testing.T) {
 	var pic bytes.Buffer
 	png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 1, 1)))
 	for i := 1; i <= 2; i++ {
-		sendJSON(&wire, Reply{ID: q.ID, Count: 2, Index: i, Data: pic.Bytes()})
+		sendJSON(&wire, Reply{ID: q.ID, Count: 2, Index: i, Original: true, Data: pic.Bytes()})
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "boat.png")

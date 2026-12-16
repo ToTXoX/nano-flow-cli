@@ -1,6 +1,7 @@
 extension/manifest.json
 extension/background.js
 extension/flow.js
+extension/original.js
 extension/harbor.svg
 extension/icons/128.png
 extension/icons/16.png

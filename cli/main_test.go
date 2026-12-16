@@ -86,7 +86,7 @@ func TestProtocol(t *testing.T) {
 	png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 1)))
 	sendJSON(tx, Reply{ID: "stale", Error: "stale"})
 	for i := 1; i <= 2; i++ {
-		sendJSON(tx, Reply{ID: "a", Index: i, Count: 2, Data: pic.Bytes()})
+		sendJSON(tx, Reply{ID: "a", Index: i, Count: 2, Original: true, Data: pic.Bytes()})
 	}
 	sendJSON(tx, Reply{ID: "a", Count: 2, Done: true})
 	dir := t.TempDir()
@@ -100,7 +100,7 @@ func TestProtocol(t *testing.T) {
 		if err != nil || !bytes.Equal(data, pic.Bytes()) {
 			t.Fatal(err)
 		}
-		if savePNG(path, pic.Bytes()) == nil {
+		if saveImage(path, pic.Bytes()) == nil {
 			t.Fatal("overwrote existing path")
 		}
 	}
@@ -113,10 +113,10 @@ func TestValidation(t *testing.T) {
 	if _, err := cli([]string{"generate", " "}); err == nil {
 		t.Fatal("empty prompt")
 	}
-	if _, err := cli([]string{"generate", "test", "-o", "bad.jpg"}); err == nil {
+	if _, err := cli([]string{"generate", "test", "-o", "bad.gif"}); err == nil {
 		t.Fatal("wrong format")
 	}
-	if err := savePNG(filepath.Join(t.TempDir(), "invalid.png"), []byte("oops")); err == nil {
+	if _, _, err := outputImage([]byte("oops"), ""); err == nil {
 		t.Fatal("not PNG")
 	}
 	if _, err := readFrame(bytes.NewReader([]byte{255, 255, 255, 255}), maxFrame); err == nil {

@@ -1,11 +1,11 @@
 ---
 name: nano-flow
-description: Install, diagnose or use Nano Flow (flow CLI) to generate PNGs in an authorized local Google Flow project through Chrome or Edge. Use for Google Flow browser automation, Nano Flow setup and local Nano Banana API integration. Keep the official Google API separate.
+description: Install, diagnose or use Nano Flow (flow CLI) to generate images in an authorized local Google Flow project through Chrome or Edge. Use for Google Flow browser automation, Nano Flow setup and local Nano Banana API integration. Keep the official Google API separate.
 ---
 
 # Nano Flow
 
-Run commands on the browser user's computer. Use argument arrays and a working directory chosen for the task. Never interpolate a prompt into a shell command. No MCP server or HTTP listener is required for PNG generation.
+Run commands on the browser user's computer. Use argument arrays and a working directory chosen for the task. Never interpolate a prompt into a shell command. No MCP server or HTTP listener is required for image generation.
 
 ## Discover and connect
 
@@ -19,8 +19,8 @@ Run commands on the browser user's computer. Use argument arrays and a working d
 
 ## Generate once
 
-- Require an explicit generation request. The prompt and images go to Google Flow and may consume credits. Check the project and settings against the request. Version 0.7 uses the webpage's model, aspect ratio and count. Require x1 unless more were requested. Ask for a settings change if the page differs. Do not silently accept a larger batch.
-- With the page open, execute the equivalent of `[executablePath, "generate", prompt, "-o", absolutePngPath]` once. Choose unused filenames including any numbered siblings. Omit the last two arguments for automatic names. Allow at least 230 seconds.
-- On success return all local PNGs from paths and report count. On failure report the message and any saved paths. Never automatically repeat a generation. For SUBMISSION_UNKNOWN, a timeout, or a disconnect, check the project before any further action. For SAVE_FAILED recover the existing images from the project.
+- Require an explicit generation request. The prompt and images go to Google Flow and may consume credits. Check the project and settings against the request. Use the webpage's model and count. With 0.7.2 or later, pass the requested aspect ratio as `--ratio 9:16` and repeat `--reference path` for each image authorized for upload to Google Flow. Up to four PNG, JPEG or WebP files totaling 12 MiB are supported. Omit the ratio to keep the current page setting. Require x1 unless more were requested. Check model and count before submission. Do not silently accept a larger batch.
+- Run `[executablePath, "generate", prompt]` once. With 0.7.3 or later omit `-o` to keep the original JPEG or PNG bytes. Only add `-o` with an unused .png, .jpg or .jpeg path when a specific format is needed. A format change re-encodes at full resolution. Allow at least 230 seconds.
+- On success return all local images from paths and report count. On failure report the message and any saved paths. Never automatically repeat a generation. For SUBMISSION_UNKNOWN, a timeout, or a disconnect, check the project before any further action. For SAVE_FAILED recover the existing images from the project.
 
 Read [the API reference](references/api.md) only for applications that need Gemini-compatible HTTP calls. Never switch to a paid cloud API as a fallback.

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -20,19 +21,23 @@ const (
 )
 
 type Request struct {
-	ID               string `json:"id"`
-	Method           string `json:"method"`
-	Prompt           string `json:"prompt,omitempty"`
-	ExpectedSettings string `json:"expectedSettings,omitempty"`
+	outputMime       string      // Local encoder preference, never sent to the browser.
+	ID               string      `json:"id"`
+	Method           string      `json:"method"`
+	Prompt           string      `json:"prompt,omitempty"`
+	Ratio            string      `json:"aspectRatio,omitempty"`
+	References       []reference `json:"references,omitempty"`
+	ExpectedSettings string      `json:"expectedSettings,omitempty"`
 }
 type Reply struct {
-	ID     string          `json:"id,omitempty"`
-	Status json.RawMessage `json:"status,omitempty"`
-	Error  string          `json:"error,omitempty"`
-	Data   []byte          `json:"data,omitempty"`
-	Count  int             `json:"count,omitempty"`
-	Index  int             `json:"index,omitempty"`
-	Done   bool            `json:"done,omitempty"`
+	Original bool            `json:"original,omitempty"`
+	ID       string          `json:"id,omitempty"`
+	Status   json.RawMessage `json:"status,omitempty"`
+	Error    string          `json:"error,omitempty"`
+	Data     []byte          `json:"data,omitempty"`
+	Count    int             `json:"count,omitempty"`
+	Index    int             `json:"index,omitempty"`
+	Done     bool            `json:"done,omitempty"`
 }
 
 // Both the browser and local clients use a native-endian length followed by UTF-8 JSON.
@@ -63,6 +68,30 @@ func sendJSON(w io.Writer, v any) error {
 		return err
 	}
 	return writeFrame(w, b)
+}
+
+// Native Messaging limits each host-to-browser message to 1 MiB.
+// Split the encoded JSON on UTF-8 boundaries with room for string escaping.
+func sendRequest(out io.Writer, req Request) error {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	const chunk = 384 << 10
+	if len(raw) <= chunk {
+		return writeFrame(out, raw)
+	}
+	for index := 0; len(raw) > 0; index++ {
+		n := min(len(raw), chunk)
+		for n < len(raw) && !utf8.RuneStart(raw[n]) {
+			n--
+		}
+		if err = sendJSON(out, map[string]any{"id": req.ID, "method": "requestChunk", "index": index, "data": string(raw[:n]), "last": n == len(raw)}); err != nil {
+			return err
+		}
+		raw = raw[n:]
+	}
+	return nil
 }
 
 // The host never receives a filesystem path. Only the caller can choose where to save.
@@ -132,10 +161,10 @@ func serve(listener net.Listener, in io.Reader, out io.Writer) error {
 			return errors.New("浏览器请求超时，请检查项目后重新连接")
 		case c := <-clients:
 			c.SetDeadline(time.Now().Add(3 * time.Second))
-			raw, err := readFrame(c, 128<<10)
+			raw, err := readFrame(c, maxRequestBytes)
 			var req Request
-			if err != nil || json.Unmarshal(raw, &req) != nil || req.ID == "" ||
-				(req.Method != "status" && req.Method != "prepare" && req.Method != "generate" && req.Method != "disconnect") {
+			if err != nil || json.Unmarshal(raw, &req) != nil || req.ID == "" || len(req.ID) > 128 ||
+				(req.Method != "status" && req.Method != "prepare" && req.Method != "generate" && req.Method != "generateWithOptions" && req.Method != "disconnect") {
 				c.Close()
 				continue
 			}
@@ -159,7 +188,7 @@ func serve(listener net.Listener, in io.Reader, out io.Writer) error {
 			}
 			c.SetDeadline(time.Now().Add(d))
 			timeout = time.After(d)
-			if err := sendJSON(out, req); err != nil {
+			if err := sendRequest(out, req); err != nil {
 				return err
 			}
 		case raw := <-messages:

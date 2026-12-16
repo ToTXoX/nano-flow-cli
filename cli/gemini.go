@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -35,7 +36,10 @@ func (m imageModel) description() any {
 	return map[string]any{"name": "models/" + m.Name, "displayName": m.Label, "supportedGenerationMethods": []string{"generateContent"}}
 }
 
-type imageRequest struct{ Model, Prompt, Ratio string }
+type imageRequest struct {
+	Model, Prompt, Ratio, OutputMime string
+	References                       []reference
+}
 
 type imageConfig struct {
 	Type     string `json:"type"`
@@ -48,7 +52,8 @@ type generateBody struct {
 	Contents []struct {
 		Role  string `json:"role"`
 		Parts []struct {
-			Text string `json:"text"`
+			Text       string     `json:"text"`
+			InlineData *reference `json:"inlineData"`
 		} `json:"parts"`
 	} `json:"contents"`
 	Config struct {
@@ -87,13 +92,13 @@ func decodeStrict(raw []byte, dst any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
-		return fmt.Errorf("仅支持单轮文生图，参数错误：%w", err)
+		return fmt.Errorf("仅支持单轮图片生成，参数错误：%w", err)
 	}
 	return nil
 }
 
 var restKeys = map[string]string{
-	"generation_config": "generationConfig", "response_modalities": "responseModalities",
+	"inline_data": "inlineData", "generation_config": "generationConfig", "response_modalities": "responseModalities",
 	"candidate_count": "candidateCount", "image_config": "imageConfig", "aspect_ratio": "aspectRatio",
 	"response_format": "responseFormat", "image_size": "imageSize", "mime_type": "mimeType",
 }
@@ -141,7 +146,14 @@ func parseImageRequest(raw []byte, model string) (imageRequest, error) {
 			return req, errors.New("contents 只支持一条 user 消息。")
 		}
 		for _, p := range b.Contents[0].Parts {
-			parts = append(parts, p.Text)
+			if p.InlineData != nil {
+				if p.Text != "" {
+					return req, errors.New("请将文字和参考图分为不同的 part。")
+				}
+				req.References = append(req.References, *p.InlineData)
+			} else {
+				parts = append(parts, p.Text)
+			}
 		}
 		cfg := b.Config
 		if cfg.Count != nil && *cfg.Count != 1 {
@@ -178,28 +190,34 @@ func parseImageRequest(raw []byte, model string) (imageRequest, error) {
 			var blocks []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
+				reference
 			}
 			if err := decodeStrict(b.Input, &blocks); err != nil {
 				return req, err
 			}
 			for _, p := range blocks {
-				if p.Type != "text" {
-					return req, errors.New("input 只支持 text。")
+				switch {
+				case p.Type == "text" && p.Data == nil && p.MimeType == "":
+					parts = append(parts, p.Text)
+				case p.Type == "image" && p.Text == "":
+					req.References = append(req.References, p.reference)
+				default:
+					return req, errors.New("input 支持 text 和含 data、mime_type 的 image。")
 				}
-				parts = append(parts, p.Text)
 			}
 		}
 	}
 	if findModel(model) == nil {
 		return req, errors.New("请使用 Nano Banana 模型。")
 	}
-	if (format.Type != "" && format.Type != "image") || (format.MimeType != "" && format.MimeType != "image/png") || format.Size != "" {
-		return req, errors.New("仅返回 Flow 原始规格 PNG，不支持指定 imageSize 或其他输出格式。")
+	if (format.Type != "" && format.Type != "image") || (format.MimeType != "" && format.MimeType != "image/png" && format.MimeType != "image/jpeg") || format.Size != "" {
+		return req, errors.New("仅支持原图尺寸和 JPEG 或 PNG 格式，不支持指定 imageSize。")
 	}
-	if format.Ratio != "" && !ratioPattern.MatchString(format.Ratio) {
-		return req, errors.New("图片比例格式应为 16:9 或 1:1 等。")
+	if err := validateOptions(format.Ratio, req.References); err != nil {
+		return req, err
 	}
-	req = imageRequest{Model: model, Prompt: strings.TrimSpace(strings.Join(parts, "\n")), Ratio: format.Ratio}
+	req.OutputMime = format.MimeType
+	req.Model, req.Prompt, req.Ratio = model, strings.TrimSpace(strings.Join(parts, "\n")), format.Ratio
 	if req.Prompt == "" || utf8.RuneCountInString(req.Prompt) > 10000 {
 		return req, errors.New("请输入 1 到 10000 个字符。")
 	}
@@ -210,9 +228,9 @@ func (out imageResult) response(interactions bool, revision string) any {
 	var parts []any
 	for _, img := range out.Images {
 		if interactions {
-			parts = append(parts, map[string]any{"type": "image", "mime_type": "image/png", "data": img})
+			parts = append(parts, map[string]any{"type": "image", "mime_type": http.DetectContentType(img), "data": img})
 		} else {
-			parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": img}})
+			parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": http.DetectContentType(img), "data": img}})
 		}
 	}
 	if interactions {

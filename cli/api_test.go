@@ -41,7 +41,7 @@ func TestAPIGeneration(t *testing.T) {
 		}
 		// Exercise the same in-memory reply path as the native host.
 		var wire bytes.Buffer
-		sendJSON(&wire, Reply{ID: "a", Count: 1, Index: 1, Data: imageBytes})
+		sendJSON(&wire, Reply{ID: "a", Count: 1, Index: 1, Original: true, Data: imageBytes})
 		sendJSON(&wire, Reply{ID: "a", Count: 1, Done: true})
 		result := imageResult{ID: "a", Model: "gemini-nano-banana-3"}
 		_, err := receive(&wire, Request{ID: "a", Method: "generate"}, "", func(b []byte) { result.Images = append(result.Images, b) })
@@ -77,7 +77,7 @@ func TestAPIRejectsBeforeGeneration(t *testing.T) {
 		{pathGC, sampleGC, map[string]string{"X-Goog-Api-Key": "bad"}, 401},
 		{pathGC, sampleGC, map[string]string{"Origin": "https://example.org"}, 403},
 		{"/v1/models/unknown:generateContent", sampleGC, nil, 404},
-		{pathGC, strings.Repeat("x", 129<<10), nil, 413},
+		{pathGC, strings.Repeat("x", maxRequestBytes+1), nil, 413},
 		{pathGC, sampleGC + "{}", nil, 400},
 		{pathGC, `{"contents":[{"parts":[{"text":"a"},{"inlineData":{}}]}]}`, nil, 400},
 		{pathGC, strings.Replace(sampleGC, "aspectRatio", "imageSize", 1), nil, 400},
@@ -101,13 +101,16 @@ func TestAPIRejectsBeforeGeneration(t *testing.T) {
 }
 
 func TestAPICheckSettings(t *testing.T) {
-	state := map[string]any{"directMode": true, "editor": true, "submit": true, "draft": false, "count": float64(1), "settings": "🍌 Nano Banana 3 crop_16_9 x1"}
+	state := map[string]any{"originalImages": true, "directMode": true, "editor": true, "submit": true, "draft": false, "count": float64(1), "settings": "🍌 Nano Banana 3 crop_16_9 x1"}
 	_, name, err := checkSettings(state, imageRequest{Ratio: "16:9"})
 	if err != nil || name != "gemini-nano-banana-3" {
 		t.Fatal(name, err)
 	}
-	if _, _, err = checkSettings(state, imageRequest{Ratio: "1:1"}); err == nil {
-		t.Fatal("wrong crop")
+	if _, _, err = checkSettings(state, imageRequest{Ratio: "1:1"}); err != nil {
+		t.Fatal("allow extension to change crop", err)
+	}
+	if m, ratio := pageModel("Nano Banana 3 crop_square x1"); m == nil || ratio != "1:1" {
+		t.Fatal(m, ratio)
 	}
 	state["count"] = float64(2)
 	if _, _, err = checkSettings(state, imageRequest{}); err == nil {
@@ -138,9 +141,9 @@ func TestGenerationSettings(t *testing.T) {
 			got, model, err := generationSettings(ctx, imageRequest{Ratio: "16:9"}, func(args []string) (map[string]any, error) {
 				calls = append(calls, args[0])
 				if args[0] == "status" && tc.name != "already direct" {
-					return map[string]any{"canPrepare": true, "directMode": false, "draft": tc.draft}, nil
+					return map[string]any{"originalImages": true, "canPrepare": true, "directMode": false, "draft": tc.draft}, nil
 				}
-				return map[string]any{"directMode": true, "editor": true, "submit": true, "draft": false, "count": tc.count, "settings": "Nano Banana 3 crop_16_9 x1"}, nil
+				return map[string]any{"originalImages": true, "directMode": true, "editor": true, "submit": true, "draft": false, "count": tc.count, "settings": "Nano Banana 3 crop_16_9 x1"}, nil
 			})
 			if (err == nil) != tc.wantOK || strings.Join(calls, ",") != tc.wantCalls || tc.wantOK && (got == "" || model != "gemini-nano-banana-3") {
 				t.Fatal(calls, got, model, err)

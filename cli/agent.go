@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const version = "0.7.1"
+const version = "0.7.3"
 const usage = `Nano Flow · local Google Flow image generation
 
   flow setup --json           Install this bundle for the current user
@@ -19,7 +19,7 @@ const usage = `Nano Flow · local Google Flow image generation
   flow capabilities --json    Discover commands, formats and API offline
   flow status                 Read the connected project's settings
   flow prepare --json         Switch to direct image mode without generating
-  flow generate "prompt" [-o result.png]
+  flow generate "prompt" [--ratio 9:16] [--reference photo.png] [-o result.png]
   flow api [--port 8765] [--copy-key]   Start the API and optionally copy its local key
   flow api info [--port 8765] [--json]  Show API settings and the current model
   flow api models [--json]    List supported local model IDs offline
@@ -28,6 +28,7 @@ const usage = `Nano Flow · local Google Flow image generation
 
 Load the extensionPath returned by setup in Edge or Chrome. Open your
 project at https://flow.google.com/ and enable the orange boat switch.
+Omit -o for the original JPEG or PNG. An explicit extension selects the format.
 Generation uses the current page settings including count and may cost
 credits. Check the project before retrying an interrupted request.`
 
@@ -69,9 +70,9 @@ func capabilities() map[string]any {
 	return map[string]any{
 		"version": version, "os": runtime.GOOS, "arch": runtime.GOARCH,
 		"commands":  []string{"setup", "uninstall", "doctor", "capabilities", "status", "prepare", "generate", "api", "install"},
-		"extension": map[string]any{"id": strings.Split(origin, "/")[2], "compatibleVersions": []string{"0.6.x", "0.7.x"}, "transport": "nativeMessaging"},
-		"generate": map[string]any{"usage": `flow generate "prompt" [-o file.png]`, "flags": []string{"-o", "--output"},
-			"format": "png", "countFromPage": true, "maxCount": 4, "maxPromptLength": 10000, "autoRetry": false},
+		"extension": map[string]any{"id": strings.Split(origin, "/")[2], "compatibleVersions": []string{">=0.7.3 <0.8.0"}, "transport": "nativeMessaging"},
+		"generate": map[string]any{"usage": `flow generate "prompt" [--ratio 9:16] [--reference photo.png] [-o file.png]`, "flags": []string{"-o", "--output", "--ratio", "--aspect-ratio", "--reference", "--ref"}, "maxReferences": maxReferences, "maxReferenceBytes": maxReferenceBytes,
+			"format": "original", "formats": []string{"jpeg", "png"}, "countFromPage": true, "maxCount": 4, "maxPromptLength": 10000, "autoRetry": false},
 		"api": map[string]any{"foreground": true, "queries": []string{"info", "config", "models"}, "defaultURL": "http://127.0.0.1:8765", "versions": []string{"v1", "v1beta"},
 			"methods": []string{"generateContent", "interactions", "models.list", "models.get"}, "modelAliases": names, "modelFromPage": true, "count": 1},
 	}
@@ -105,7 +106,7 @@ func isProgram(path string) bool {
 	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0111 != 0)
 }
 
-var compatible = regexp.MustCompile(`^0\.[67]\.[0-9]+$`)
+var compatible = regexp.MustCompile(`^0\.7\.([3-9]|[1-9][0-9]+)$`)
 
 func probeStatus() (map[string]any, error) { return cli([]string{"status"}) }
 
@@ -130,7 +131,7 @@ func diagnose(hosts map[string]string, status map[string]any, err error) map[str
 	if connected {
 		out["extensionDetected"] = true
 		out["extensionVersion"] = status["version"]
-		for _, k := range []string{"project", "settings", "count", "busy", "draft", "autoSubmit", "directMode", "canPrepare", "editor", "submit"} {
+		for _, k := range []string{"project", "settings", "count", "busy", "draft", "originalImages", "autoSubmit", "directMode", "canPrepare", "editor", "submit"} {
 			out[k] = status[k]
 		}
 	}
@@ -148,8 +149,8 @@ func diagnose(hosts map[string]string, status map[string]any, err error) map[str
 		set("HOST_NOT_REGISTERED", "RUN_SETUP", "请从完整安装包运行 flow setup --json，注册本机宿主。")
 	case !connected:
 		set("FLOW_NOT_CONNECTED", "OPEN_PROJECT_AND_ENABLE", "请确认已加载扩展，在目标 Flow 项目点击橙色纸船并打开连接开关。")
-	case !compatible.MatchString(v) || status["autoSubmit"] != true:
-		set("VERSION_MISMATCH", "UPDATE_EXTENSION", "请加载 0.6.x 或 0.7.x 版扩展，刷新项目并重新连接。")
+	case !compatible.MatchString(v) || status["autoSubmit"] != true || status["originalImages"] != true:
+		set("VERSION_MISMATCH", "UPDATE_EXTENSION", updateOriginal)
 	case status["draft"] == true:
 		set("DRAFT_PRESENT", "RESOLVE_DRAFT", "提示框中有草稿或参考素材，请先处理。")
 	case status["canPrepare"] == true:

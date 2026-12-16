@@ -16,7 +16,7 @@ test('native origin matches the public key and all installed scripts exist', asy
   const id = createHash('sha256').update(Buffer.from(m.key, 'base64')).digest('hex')
     .slice(0, 32).replace(/./g, digit => String.fromCharCode(97 + parseInt(digit, 16)))
   assert.ok((await source('../cli/host.go')).includes('chrome-extension://' + id + '/'))
-  for (const file of [m.background.service_worker, ...m.content_scripts[0].js]) await source(file)
+  for (const file of [m.background.service_worker, ...m.content_scripts.flatMap(s => s.js)]) await source(file)
 })
 
 function event() {
@@ -79,7 +79,7 @@ test('only the bound tab is used, with an explicit off switch', async () => {
 
 async function fixture(t) {
   const dom = new JSDOM(`
-    <flow-rich-text-editor><div class="ProseMirror" role="textbox" contenteditable="true" tabindex="0"></div></flow-rich-text-editor>
+    <flow-base-prompt-box><flow-ingredient-bar></flow-ingredient-bar><flow-rich-text-editor><div class="ProseMirror" role="textbox" contenteditable="true" tabindex="0"></div></flow-rich-text-editor></flow-base-prompt-box>
     <flow-agent-mode-switch><button aria-pressed="false"></button></flow-agent-mode-switch>
     <button class="generate-icon-button" type="submit" disabled>开始生成</button>
     <button class="settings-trigger-button">Nano Banana 3 crop_16_9 x2</button>
@@ -89,9 +89,32 @@ async function fixture(t) {
   w.HTMLElement.prototype.getClientRects = () => [{}]
   t.after(() => w.close())
   const state = { doc, field, submits: 0, captured: [] }
+  const ids = new Map()
+  const overlay = doc.querySelector('.cdk-overlay-container')
+  function menu(text, click) {
+    const option = doc.createElement('button')
+    option.setAttribute('role', 'menuitem')
+    option.textContent = text
+    option.onclick = click
+    overlay.replaceChildren(option)
+    return option
+  }
   function tile(id, label, tile = doc.createElement('flow-grid-tile-container'), loaded = true) {
     tile.setAttribute('aria-label', label)
-    tile.innerHTML = '<flow-image-tile><img data-media-id="' + id + '" src="/asb/' + id + '"></flow-image-tile>'
+    if (!ids.has(id)) ids.set(id, String(ids.size + 1).padStart(8, '0'))
+    const prefix = ids.get(id)
+    tile.innerHTML = '<flow-image-tile><img data-media-id="' + prefix + '-abc" src="/asb/' + id + '=s512-rw"></flow-image-tile><button class="mat-mdc-menu-trigger">更多选项</button>'
+    tile.querySelector('button').onclick = () => menu('download 下载', () => {
+      const option = menu('2K 原始大小 (2K)', () => {
+        overlay.replaceChildren()
+        const a = doc.createElement('a')
+        a.download = 'image_' + prefix + '.jpg'
+        a.href = 'blob:' + w.location.origin + '/' + id
+        state.beforeDownload?.(a)
+        a.click()
+      })
+      if (state.disabledOriginal) option.disabled = true
+    })
     const img = tile.querySelector('img')
     Object.defineProperties(img, { naturalWidth: { value: 1344 }, naturalHeight: { value: 756 }, complete: { value: loaded, configurable: true } })
     doc.body.append(tile)
@@ -103,15 +126,42 @@ async function fixture(t) {
     // Skip the result deadline after the click acknowledgement has been processed.
     w.setTimeout(() => { w.Date.now = () => Date.now() + 180000 }, 50)
   }
-  w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage: img => state.captured.push(img.dataset.mediaId) })
-  w.HTMLCanvasElement.prototype.toBlob = cb => cb(new w.Blob(['sample']))
+  w.fetch = async href => {
+    assert.ok(href.startsWith('blob:' + w.location.origin + '/'))
+    state.captured.push(href.split('/').pop())
+    state.onDownload?.()
+    return { ok: true, blob: () => new w.Blob(['sample'], { type: 'image/jpeg' }) }
+  }
+  w.eval(await source('original.js'))
   doc.execCommand = (_, __, text) => {
     field.textContent = text
     submit.disabled = false
     return true
   }
-  w.DataTransfer = class { setData() {} }
-  w.ClipboardEvent = w.Event
+  w.DataTransfer = class {
+    files = []
+    items = { add: file => this.files.push(file) }
+    setData() {}
+  }
+  w.ClipboardEvent = class extends w.Event {
+    constructor(type, init) { super(type, init); this.clipboardData = init.clipboardData }
+  }
+  w.createImageBitmap = async () => ({ close() {} })
+  state.uploads = []
+  state.chip = () => {
+    const chip = doc.createElement('flow-ingredient-chip')
+    chip.innerHTML = '<flow-image-ingredient-chip><img src="/asb/ref-' + state.uploads.length + '"></flow-image-ingredient-chip>'
+    Object.defineProperties(chip.querySelector('img'), { complete: {value: true}, naturalWidth: {value: 100} })
+    doc.querySelector('flow-ingredient-bar').append(chip)
+    return chip
+  }
+  field.addEventListener('paste', e => {
+    const file = e.clipboardData.files[0]
+    if (!file) return
+    state.uploads.push(file)
+    if (state.onUpload) state.onUpload()
+    else state.chip()
+  })
   doc.elementFromPoint = () => submit
   submit.getBoundingClientRect = () => ({ x: 100, y: 120, width: 20, height: 30 })
   submit.onclick = () => {
@@ -178,6 +228,7 @@ async function fixture(t) {
     await host.onMessage.emit({ id: 'test', method, prompt, ...options })
     return host.messages.at(-1)
   }
+  state.chunk = (index, data, last = false) => host.onMessage.emit({ method: 'requestChunk', id: 'test', index, data, last })
   state.messages = host.messages
   state.port = connection
   return state
@@ -199,6 +250,85 @@ async function apiFixture(t) {
   f.generate = (input = prompt) => f.call('generate', { prompt: input, expectedSettings: single })
   return f
 }
+
+const ref = { mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+function ratioMenu(f) {
+  const settings = f.doc.querySelector('.settings-trigger-button')
+  const overlay = f.doc.querySelector('.cdk-overlay-container')
+  settings.onclick = () => {
+    overlay.innerHTML = '<flow-aspect-ratio-menu><button aria-label="宽高比：16:9">16:9</button></flow-aspect-ratio-menu>'
+    const menu = overlay.querySelector('button')
+    menu.onkeydown = event => { if (event.key === 'Escape') overlay.replaceChildren() }
+    menu.onclick = () => {
+      for (const ratio of ['1:1', '9:16', '16:9']) {
+        const item = f.doc.createElement('button')
+        item.setAttribute('role', 'menuitemradio')
+        item.textContent = ratio + ' 照片'
+        item.onclick = () => {
+          settings.textContent = settings.textContent.replace('crop_16_9', 'crop_' + ratio.replace(':', '_'))
+          overlay.querySelectorAll('[role=menuitemradio]').forEach(el => el.remove())
+        }
+        overlay.append(item)
+      }
+    }
+  }
+}
+
+test('chunked API request applies ratio and references before one submit', async t => {
+  const f = await apiFixture(t)
+  ratioMenu(f)
+  f.onSubmit = label => f.tile('boat', label)
+  const raw = JSON.stringify({ id: 'test', method: 'generateWithOptions', prompt, expectedSettings: single,
+    aspectRatio: '9:16', references: [ref, ref] })
+  await f.chunk(0, raw.slice(0, 80))
+  assert.equal(f.submits, 0)
+  assert.equal(f.uploads.length, 0)
+  await f.chunk(1, raw.slice(80), true)
+  assert.equal(f.messages.at(-1).done, true)
+  assert.deepEqual(f.uploads.map(file => file.name), ['reference-1.png', 'reference-2.png'])
+  assert.match(f.doc.querySelector('.settings-trigger-button').textContent, /crop_9_16 x1/)
+  assert.deepEqual(f.captured, ['boat'])
+  assert.equal(f.submits, 1)
+})
+
+test('unsupported ratio fails before reference upload or entering text', async t => {
+  const f = await apiFixture(t)
+  ratioMenu(f)
+  const r = await f.call('generateWithOptions', { aspectRatio: '7:5', references: [ref] })
+  assert.match(r.error, /无法选择比例 7:5/)
+  assert.equal(f.uploads.length, 0)
+  assert.equal(f.field.textContent, '')
+  assert.equal(f.submits, 0)
+})
+
+test('existing separate reference bar is a draft and remains untouched', async t => {
+  const f = await fixture(t)
+  const chip = f.chip()
+  assert.equal((await f.call('status')).status.draft, true)
+  assert.match((await f.call('generateWithOptions', { references: [ref] })).error, /草稿/)
+  assert.equal(chip.isConnected, true)
+  assert.equal(f.uploads.length, 0)
+})
+
+test('reference upload failure cannot silently fall back to text', async t => {
+  const f = await fixture(t)
+  f.onUpload = () => {
+    const alert = f.doc.createElement('div')
+    alert.setAttribute('role', 'alert')
+    alert.textContent = '上传失败'
+    f.doc.body.append(alert)
+  }
+  assert.match((await f.call('generateWithOptions', { references: [ref] })).error, /上传失败/)
+  assert.equal(f.field.textContent, '')
+  assert.equal(f.submits, 0)
+})
+
+test('removing a reference during debugger attach prevents submission', async t => {
+  const f = await fixture(t)
+  f.onAttach = () => f.doc.querySelector('flow-ingredient-chip').remove()
+  assert.match((await f.call('generateWithOptions', { references: [ref] })).error, /未提交/)
+  assert.equal(f.submits, 0)
+})
 
 test('API returns a new image despite title formatting and a late history load', async t => {
   const f = await apiFixture(t)
@@ -329,16 +459,41 @@ test('a repeated media ID is never returned twice for a multi-image job', async 
   assert.deepEqual(f.captured, ['first', 'second'])
 })
 
-test('project switch during PNG encoding prevents returning any pixels', async t => {
+test('project switch during original download prevents returning any pixels', async t => {
   const f = await apiFixture(t)
   const w = f.doc.defaultView
   f.onSubmit = label => f.tile('new', label)
-  w.HTMLCanvasElement.prototype.toBlob = cb => {
-    w.history.pushState({}, '', '/project/another')
-    cb(new w.Blob(['sample']))
-  }
+  f.onDownload = () => w.history.pushState({}, '', '/project/another')
   assert.match((await f.generate()).error, /项目已变更/)
   assert.equal(f.messages.some(m => m.data || m.done), false)
+})
+
+test('only the matching original link is consumed and the hook is removed', async t => {
+  const f = await apiFixture(t)
+  const w = f.doc.defaultView
+  const other = []
+  const normal = w.HTMLAnchorElement.prototype.click = function() { other.push(this.download) }
+  f.onSubmit = label => f.tile('boat', label)
+  f.beforeDownload = a => {
+    const link = a.cloneNode()
+    link.download = 'image_fedcba98.jpg'
+    link.click()
+  }
+  assert.equal((await f.generate()).done, true)
+  assert.equal(f.messages.find(m => m.data).original, true)
+  assert.deepEqual(other, ['image_fedcba98.jpg'])
+  assert.deepEqual(f.captured, ['boat'])
+  assert.equal(w.HTMLAnchorElement.prototype.click, normal)
+})
+
+test('a disabled original is an error even with a fully loaded preview', async t => {
+  const f = await apiFixture(t)
+  f.disabledOriginal = true
+  f.onSubmit = label => f.tile('boat', label)
+  assert.match((await f.generate()).error, /原始大小/)
+  assert.equal(f.messages.some(m => m.data || m.done), false)
+  assert.deepEqual(f.captured, [])
+  assert.equal(f.submits, 1)
 })
 
 function agentMode(f) {
