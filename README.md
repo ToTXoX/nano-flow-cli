@@ -1,6 +1,6 @@
 # Nano Flow
 
-让本机 Agent 调用已登录的 Chrome 或 Edge 中的 Google Flow 项目，自动生图并返回原图。v0.8.2 包含轻量扩展、本机客户端、网页控制台和兼容 API。无需 MCP、Node.js、独立浏览器或远程调试端口。
+让本机 Agent 调用已登录的 Chrome 或 Edge 中的 Google Flow 项目，自动生图并返回原图。v0.8.3 包含轻量扩展、本机客户端、网页控制台和兼容 API。无需 MCP、Node.js、独立浏览器或远程调试端口。
 
 ## 第一次使用
 
@@ -41,7 +41,7 @@ flow doctor --json
 > 帮我安装 Nano Flow，仓库是 https://github.com/ToTXoX/nano-flow-cli 。按 README 检查已有安装，使用我提供的完整安装包或校验过的匹配发行包。运行 setup 和 doctor，告诉我还需要在浏览器做什么。只检查连接，先不要生图。
 
 1. **先检查**。优先检查下表中的固定路径，用 `flow --version` 和 `flow capabilities --json` 核对工具身份。已经安装就先运行 `flow doctor --json`。其他同名程序请保留。
-2. **安装一次**。从同一 Release 读取 `release.json`，匹配 `artifacts` 中的 `os` 和 `arch`，下载 `file` 并核对 `sha256`，也可对照 `SHA256SUMS`。找不到匹配版本或校验失败就停止。完整解压，用包内的 `.\flow.exe setup --json` 或 `./flow setup --json`。保留返回的 `executablePath`、`extensionPath` 和 `skillPath`。未发布 v0.8.2 时请使用本地构建的完整包。检查 `capabilities` 中的 `browser.requiresExtension` 是否为 true。PATH 尚未刷新或同名命令冲突时用 `executablePath`。
+2. **安装一次**。从同一 Release 读取 `release.json`，匹配 `artifacts` 中的 `os` 和 `arch`，下载 `file` 并核对 `sha256`，也可对照 `SHA256SUMS`。找不到匹配版本或校验失败就停止。完整解压，用包内的 `.\flow.exe setup --json` 或 `./flow setup --json`。保留返回的 `executablePath`、`extensionPath` 和 `skillPath`。检查 `capabilities` 中的 `browser.requiresExtension` 是否为 true。PATH 尚未刷新或同名命令冲突时用 `executablePath`。
 3. **连接项目**。已有绑定先检查状态。未连接时，由用户在浏览器中加载安装返回的 `extensionPath`，打开项目后运行 `flow start`。同一系统账户下的本机程序可以向绑定项目发起请求。再运行 `doctor --json`，读取 `ready`、`project`、`settings` 和 `count`，无需生成测试图。
 
 | 平台 | 发行包匹配值 | 固定命令路径 |
@@ -76,11 +76,17 @@ flow doctor --json
 
 ## 日常生图
 
+**Agent 查询命令时请用 `flow --help` 或 `flow capabilities --json`**。两者都在本机离线执行。旧版可能把 `flow generate --help` 当成提示词，不能用它探测版本。
+
+当 `capabilities` 返回的 `generate.flags` 包含 `--prompt` 时，可以用 `flow help generate`、`flow generate --help` 或 `flow generate -h` 查看生图帮助。即使已传入提示词，独立的帮助参数也会让命令直接返回。未知选项、缺少提示词或重复指定提示词都会报错并停止。
+
 ```sh
 flow doctor --json
 flow generate "一只蓝色纸船"
 flow generate "参考这只纸船的折痕，放到清晨的湖面上" --ratio 9:16 --reference ./boat.png -o ./lake.png
 ```
+
+新版保留上述写法，也支持 `flow generate --prompt "一只蓝色纸船"`。Agent 在用户明确要求生图后，可用单个参数 `--prompt=提示词` 传入原文，包括以 `-` 开头的文本。
 
 生成可能消耗 Flow 额度。CLI 和 API 会在生成前按需收起智能体侧栏、关闭“Flow 智能体”，并将视频模式切换为图片模式。切换后保持直接生图模式，沿用网页记住的图片模型和张数。用户只要一张时，请先确认网页为 **x1**。
 

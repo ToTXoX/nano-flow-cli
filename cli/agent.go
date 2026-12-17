@@ -9,9 +9,21 @@ import (
 	"strings"
 )
 
-const version = "0.8.2"
+const version = "0.8.3"
+const generateUsage = `flow generate "prompt" [--ratio 9:16] [--reference photo.png] [-o result.png]
+flow generate --prompt "prompt" [options]
+
+  --prompt TEXT               Explicit prompt. Use --prompt=TEXT for literal flags or help.
+  --ratio, --aspect-ratio     Image aspect ratio, e.g. 16:9
+  --reference, --ref FILE     Reference image (repeat up to 4 times)
+  -o, --output FILE           Save as JPEG or PNG. Omit to keep the original.
+  -h, --help                  Show this help offline
+
+Generation uses the current Flow settings and may cost credits.`
+
 const usage = `Nano Flow · local Google Flow image generation
 
+  flow help [command]         Show help offline, also available with -h or --help
   flow setup --json           Install this bundle for the current user
   flow uninstall [--json]     Disconnect and remove this user's Nano Flow installation
   flow web [--port 8766] [--no-open]   Open the local web console
@@ -22,6 +34,7 @@ const usage = `Nano Flow · local Google Flow image generation
   flow status                 Read the connected project's settings
   flow prepare --json         Switch to direct image mode without generating
   flow generate "prompt" [--ratio 9:16] [--reference photo.png] [-o result.png]
+  flow generate --prompt "prompt" [options]
   flow api [--port 8765] [--copy-key]   Start the API and optionally copy its local key
   flow api info [--port 8765] [--json]  Show API settings and the current model
   flow api models [--json]    List supported local model IDs offline
@@ -74,7 +87,7 @@ func capabilities() map[string]any {
 		"version": version, "os": runtime.GOOS, "arch": runtime.GOARCH,
 		"commands": []string{"setup", "uninstall", "doctor", "capabilities", "status", "prepare", "generate", "api", "web", "start", "stop"},
 		"browser":  params{"names": []string{"chrome", "edge"}, "transport": "extensionWebSocket", "existingSession": true, "requiresExtension": true, "autoReconnect": true},
-		"generate": map[string]any{"usage": `flow generate "prompt" [--ratio 9:16] [--reference photo.png] [-o file.png]`, "flags": []string{"-o", "--output", "--ratio", "--aspect-ratio", "--reference", "--ref"}, "maxReferences": maxReferences, "maxReferenceBytes": maxReferenceBytes,
+		"generate": map[string]any{"usage": `flow generate --prompt "prompt" [--ratio 9:16] [--reference photo.png] [-o file.png]`, "flags": generateFlags, "maxReferences": maxReferences, "maxReferenceBytes": maxReferenceBytes,
 			"format": "original", "formats": []string{"jpeg", "png"}, "countFromPage": true, "maxCount": 4, "maxPromptLength": 10000, "autoRetry": false},
 		"api": map[string]any{"foreground": true, "queries": []string{"info", "config", "models"}, "defaultURL": "http://127.0.0.1:8765", "versions": []string{"v1", "v1beta"},
 			"methods": []string{"generateContent", "interactions", "models.list", "models.get"}, "modelAliases": names, "modelFromPage": true, "count": 1},

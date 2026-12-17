@@ -9,6 +9,8 @@ Run commands on the browser user's computer. Use argument arrays and a working d
 
 ## Discover and connect
 
+For help or command discovery, use only `flow --help`, `flow --version` and `flow capabilities --json`. Never probe an unknown build with `generate`. Older builds can submit `--help` as a prompt. For a help-only request, stop after these offline checks.
+
 1. Prefer the confirmed executablePath from setup or the managed path below. Check `flow --version` and `flow capabilities --json` for Nano Flow. If an unrelated tool owns the name, leave it alone and use the absolute path.
    - Windows x64 uses `%LOCALAPPDATA%\NanoFlow\bin\flow.exe`.
    - macOS uses `~/Library/Application Support/NanoFlow/bin/flow`.
@@ -25,7 +27,8 @@ For an interactive browser dashboard, launch `flow web` or use consolePath from 
 ## Generate once
 
 - Require an explicit generation request. The prompt and images go to Google Flow and may consume credits. Check the project and settings against the request. Use the webpage's model and count. With 0.7.2 or later, pass the requested aspect ratio as `--ratio 9:16` and repeat `--reference path` for each image authorized for upload to Google Flow. Up to four PNG, JPEG or WebP files totaling 12 MiB are supported. Omit the ratio to keep the current page setting. Require x1 unless more were requested. Check model and count before submission. Do not silently accept a larger batch.
-- Run `[executablePath, "generate", prompt]` once. With 0.7.3 or later omit `-o` to keep the original JPEG or PNG bytes. Only add `-o` with an unused .png, .jpg or .jpeg path when a specific format is needed. A format change re-encodes at full resolution. Allow at least 230 seconds.
+- If `generate.flags` includes `--prompt`, run `[executablePath, "generate", "--prompt=" + prompt]` once. On older builds use `[executablePath, "generate", prompt]` only for an ordinary nonempty prompt. Stop if the text resembles an option or a help query.
+- With 0.7.3 or later omit `-o` to keep the original JPEG or PNG bytes. Only add `-o` with an unused .png, .jpg or .jpeg path when a specific format is needed. A format change re-encodes at full resolution. Allow at least 230 seconds.
 - On success return all local images from paths and report count. On failure report the message and any saved paths. Never automatically repeat a generation. For SUBMISSION_UNKNOWN, a timeout, or a disconnect, check the project before any further action. For SAVE_FAILED recover the existing images from the project.
 
 Read [the API reference](references/api.md) only for applications that need Gemini-compatible HTTP calls. Never switch to a paid cloud API as a fallback.

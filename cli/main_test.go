@@ -9,9 +9,90 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestOfflineCommandInfo(t *testing.T) {
+	for _, command := range capabilities()["commands"].([]string) {
+		for _, flag := range []string{"--help", "-h", "/?"} {
+			if commandInfo([]string{command, flag}) == "" {
+				t.Errorf("no help for %s %s", command, flag)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, usage},
+		{[]string{"-h"}, usage},
+		{[]string{"help", "generate"}, generateUsage},
+		{[]string{"generate", " Help "}, generateUsage},
+		{[]string{"generate", "boat", "--reference", "missing.png", "-h"}, generateUsage},
+		{[]string{"generate", "--prompt", "--help"}, generateUsage},
+		{[]string{"generate", "--version"}, "Nano Flow " + version},
+		{[]string{"api", "info", "--help"}, apiUsage},
+		{[]string{"generate", "a sign saying --help"}, ""},
+		{[]string{"generate", "--prompt=--help"}, ""},
+	} {
+		if got := commandInfo(tc.args); got != tc.want {
+			t.Errorf("unexpected info for %q: %q", tc.args, got)
+		}
+	}
+}
+
+func TestGenerateDiscoveryNeverConnects(t *testing.T) {
+	// A probe must not even request status. Trap IPC before exercising both
+	// the executable entry point and the internal command dispatcher.
+	oldArgs, oldConnect := os.Args, connectClient
+	t.Cleanup(func() { os.Args, connectClient = oldArgs, oldConnect })
+	connectClient = func() (net.Conn, error) {
+		t.Fatalf("unexpected browser request for %q", os.Args)
+		return nil, os.ErrNotExist
+	}
+	for _, args := range [][]string{
+		{"--help"}, {"-h"}, {"help"}, {"-help"}, {"/?"}, {" --HELP "},
+		{"--version"}, {"-V"}, {"Version"}, {"/version"}, {"--help", "--ratio", "1:1"},
+		{"boat", "--help"}, {"--prompt", "--help"},
+		{"--prompt", "boat", "--ratio", "9:16", "-h"},
+		{}, {" "}, {"--json"}, {"--typo"}, {"--typo=x"}, {"--ratio=1:1"}, {"--"},
+		{"--prompt"}, {"--prompt", "--unknown"}, {"--prompt="}, {"--prompt", "  "},
+		{"boat", "--prompt", "other"}, {"--prompt=a", "--prompt=b"},
+		{"--prompt", "boat", "--invalid"}, {"boat", "--ratio", "-h"},
+	} {
+		os.Args = append([]string{"flow", "generate"}, args...)
+		if commandInfo(os.Args[1:]) != "" {
+			main()
+		}
+		if _, err := cli(os.Args[1:]); err == nil || failure("generate", err)["submission"] != "none" {
+			t.Fatalf("unsafe argument handling for %q: %v", args, err)
+		}
+	}
+}
+
+func TestGeneratePromptForms(t *testing.T) {
+	for _, tc := range []struct {
+		args          []string
+		prompt, ratio string
+	}{
+		{[]string{" blue boat "}, "blue boat", ""},
+		{[]string{"--prompt", "blue boat", "--ratio", "9:16"}, "blue boat", "9:16"},
+		{[]string{"--ratio=1:1", "--prompt=blue boat"}, "blue boat", "1:1"},
+		{[]string{"--prompt=--help"}, "--help", ""},
+		{[]string{"a sign saying --help"}, "a sign saying --help", ""},
+	} {
+		q := Request{ID: "test", Method: "generate"}
+		if _, err := q.parseGenerate(tc.args); err != nil || q.Prompt != tc.prompt || q.Ratio != tc.ratio {
+			t.Fatalf("%q: %+v, %v", tc.args, q, err)
+		}
+	}
+	var q Request
+	if _, err := q.parseGenerate([]string{"--prompt", strings.Repeat("图", 10001)}); err == nil {
+		t.Fatal("oversized prompt accepted")
+	}
+}
 
 func TestProtocol(t *testing.T) {
 	// Use an isolated listener so tests can never send a prompt to the user's browser.

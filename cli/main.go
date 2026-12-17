@@ -16,24 +16,63 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
+
+// Resolve discovery requests before starting a service, touching files or
+// contacting the browser. Match whole arguments, never words inside a prompt.
+func commandInfo(args []string) string {
+	if len(args) == 0 {
+		return usage
+	}
+	topic := args[0]
+	if len(args) > 1 && isHelp(topic) {
+		topic = args[1]
+	}
+	for _, arg := range args {
+		if isHelp(arg) {
+			switch topic {
+			case "generate":
+				return generateUsage
+			case "api":
+				return apiUsage
+			default:
+				return usage
+			}
+		}
+		if isVersion(arg) {
+			return "Nano Flow " + version
+		}
+	}
+	return ""
+}
+
+func isVersion(arg string) bool {
+	switch strings.ToLower(strings.TrimSpace(arg)) {
+	case "version", "--version", "-version", "-v", "/version":
+		return true
+	}
+	return false
+}
+
+func isHelp(arg string) bool {
+	switch strings.ToLower(strings.TrimSpace(arg)) {
+	case "help", "--help", "-help", "-h", "-?", "?", "/?", "/h", "/help":
+		return true
+	}
+	return false
+}
 
 func main() {
 	args := os.Args[1:]
+	if info := commandInfo(args); info != "" {
+		fmt.Println(info)
+		return
+	}
 	if len(args) == 1 && args[0] == "--browser-client" {
 		if err := runClient(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		return
-	}
-	if len(args) == 0 || args[0] == "--help" {
-		fmt.Println(usage)
-		return
-	}
-	if args[0] == "--version" && len(args) == 1 {
-		fmt.Println("Nano Flow", version)
 		return
 	}
 	if args[0] == "web" {
@@ -109,12 +148,8 @@ func cli(args []string) (map[string]any, error) {
 	switch {
 	case q.Method == "status" && len(args) == 1:
 	case q.Method == "prepare" && (len(args) == 1 || (len(args) == 2 && args[1] == "--json")):
-	case q.Method == "generate" && len(args) >= 2:
-		q.Prompt = strings.TrimSpace(args[1])
-		if q.Prompt == "" || utf8.RuneCountInString(q.Prompt) > 10000 {
-			return nil, errors.New("请输入 1 到 10000 个字符")
-		}
-		path, err = q.parseOptions(args[2:])
+	case q.Method == "generate":
+		path, err = q.parseGenerate(args[1:])
 		if err != nil {
 			return nil, err
 		}

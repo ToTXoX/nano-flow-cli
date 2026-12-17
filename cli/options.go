@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -71,6 +73,30 @@ func (q *Request) setOptions(ratio string, refs []reference) {
 	}
 }
 
+var generateFlags = []string{"--prompt", "-o", "--output", "--ratio", "--aspect-ratio", "--reference", "--ref"}
+
+func (q *Request) parseGenerate(args []string) (string, error) {
+	// Preserve the original positional prompt, but never turn an option or
+	// a discovery command into a billable request, even when called directly.
+	if len(args) > 0 {
+		first := strings.TrimSpace(args[0])
+		if !strings.HasPrefix(first, "-") {
+			if first == "" || isHelp(first) || isVersion(first) {
+				return "", errors.New(generateUsage)
+			}
+			q.Prompt, args = first, args[1:]
+		}
+	}
+	path, err := q.parseOptions(args)
+	if err != nil {
+		return "", err
+	}
+	if q.Prompt == "" || utf8.RuneCountInString(q.Prompt) > 10000 {
+		return "", errors.New("请输入 1 到 10000 个字符的提示词。使用 flow generate --help 查看帮助。")
+	}
+	return path, nil
+}
+
 func (q *Request) parseOptions(args []string) (string, error) {
 	var ratio, path string
 	var refs []reference
@@ -78,8 +104,11 @@ func (q *Request) parseOptions(args []string) (string, error) {
 	for len(args) > 0 {
 		name, value, ok := strings.Cut(args[0], "=")
 		args = args[1:]
+		if !slices.Contains(generateFlags, name) {
+			return "", fmt.Errorf("未知参数 %s，未提交。使用 flow generate --help 查看帮助。", name)
+		}
 		if !ok {
-			if len(args) == 0 {
+			if len(args) == 0 || strings.HasPrefix(strings.TrimSpace(args[0]), "-") || isHelp(args[0]) || isVersion(args[0]) {
 				return "", fmt.Errorf("%s 缺少参数", name)
 			}
 			value, args = args[0], args[1:]
@@ -88,6 +117,14 @@ func (q *Request) parseOptions(args []string) (string, error) {
 			return "", fmt.Errorf("%s 不能为空", name)
 		}
 		switch name {
+		case "--prompt":
+			if q.Prompt != "" {
+				return "", errors.New("提示词不能重复。")
+			}
+			q.Prompt = strings.TrimSpace(value)
+			if q.Prompt == "" {
+				return "", errors.New("提示词不能为空。")
+			}
 		case "-o", "--output":
 			if path != "" {
 				return "", errors.New("输出路径不能重复。")
@@ -116,8 +153,6 @@ func (q *Request) parseOptions(args []string) (string, error) {
 			}
 			refs = append(refs, ref)
 			remaining -= len(ref.Data)
-		default:
-			return "", fmt.Errorf("未知参数 %s", name)
 		}
 	}
 	if err := validateOptions(ratio, refs); err != nil {
