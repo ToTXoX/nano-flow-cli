@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const version = "0.8.3"
+const version = "0.8.4"
 const generateUsage = `flow generate "prompt" [--ratio 9:16] [--reference photo.png] [-o result.png]
 flow generate --prompt "prompt" [options]
 
@@ -26,7 +26,7 @@ const usage = `Nano Flow · local Google Flow image generation
   flow help [command]         Show help offline, also available with -h or --help
   flow setup --json           Install this bundle for the current user
   flow uninstall [--json]     Disconnect and remove this user's Nano Flow installation
-  flow web [--port 8766] [--no-open]   Open the local web console
+  flow web [--port 8765] [--no-open]   Start or reuse the shared console and API
   flow start [--browser chrome|edge]   Connect to an open Flow project
   flow stop                   Disconnect without closing any tabs
   flow doctor --json          Check ready, code and action before generation
@@ -35,7 +35,7 @@ const usage = `Nano Flow · local Google Flow image generation
   flow prepare --json         Switch to direct image mode without generating
   flow generate "prompt" [--ratio 9:16] [--reference photo.png] [-o result.png]
   flow generate --prompt "prompt" [options]
-  flow api [--port 8765] [--copy-key]   Start the API and optionally copy its local key
+  flow api [--port 8765] [--copy-key]   Start or resume the shared API and optionally copy its key
   flow api info [--port 8765] [--json]  Show API settings and the current model
   flow api models [--json]    List supported local model IDs offline
   flow --version
@@ -89,7 +89,7 @@ func capabilities() map[string]any {
 		"browser":  params{"names": []string{"chrome", "edge"}, "transport": "extensionWebSocket", "existingSession": true, "requiresExtension": true, "autoReconnect": true},
 		"generate": map[string]any{"usage": `flow generate --prompt "prompt" [--ratio 9:16] [--reference photo.png] [-o file.png]`, "flags": generateFlags, "maxReferences": maxReferences, "maxReferenceBytes": maxReferenceBytes,
 			"format": "original", "formats": []string{"jpeg", "png"}, "countFromPage": true, "maxCount": 4, "maxPromptLength": 10000, "autoRetry": false},
-		"api": map[string]any{"foreground": true, "queries": []string{"info", "config", "models"}, "defaultURL": "http://127.0.0.1:8765", "versions": []string{"v1", "v1beta"},
+		"api": map[string]any{"foreground": true, "singleInstance": true, "sharedConsole": true, "queries": []string{"info", "config", "models"}, "defaultURL": "http://127.0.0.1:8765", "versions": []string{"v1", "v1beta"},
 			"methods": []string{"generateContent", "interactions", "models.list", "models.get"}, "modelAliases": names, "modelFromPage": true, "count": 1},
 	}
 }
@@ -148,6 +148,7 @@ func diagnose(status params, err error) params {
 		for _, k := range []string{"project", "projectKey", "browser", "settings", "count", "busy", "draft", "originalImages", "autoSubmit", "directMode", "canPrepare", "editor", "submit"} {
 			out[k] = status[k]
 		}
+		describeSelection(out, status)
 	}
 	v, _ := status["version"].(string)
 	count, _ := status["count"].(float64)

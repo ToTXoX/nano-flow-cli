@@ -1,10 +1,16 @@
-# Nano Flow 0.8.3 扩展与本机客户端
+# Nano Flow 0.8.4 扩展与本机客户端
 
 ```text
 flow generate ─┐
 flow web ──────┼─ 当前用户 IPC ─ Go 后台进程 ─ 本机 WebSocket ─ Nano Flow 扩展 ─ Flow 项目
 flow api ──────┘
 ```
+
+## 本机服务
+
+`flow web` 和 `flow api` 共用一个 HTTP 服务，默认监听 `127.0.0.1:8765`。前者还会打开控制台。Windows 命名管道和 macOS 用户私有目录中的 Unix socket 用于确认单实例和查询实际端口。重复启动不传输密钥，复制操作由持有密钥的进程执行。
+
+控制台的写操作检查 Origin 和页面令牌。`/v1/` 与 `/v1beta/` 仍检查 API 密钥并拒绝带 Origin 的请求。暂停 API 时控制台仍可用。退出服务同时关闭这两个入口，扩展连接仍由 8768 端口上的后台进程管理。
 
 ## 连接与恢复
 

@@ -66,7 +66,7 @@
     <div class="dataRow"><div class="caption">Base URL</div><div class="value"><code id="base">http://127.0.0.1:8765</code><button class="icon" data-copy="base" title="复制 Base URL" aria-label="复制 Base URL"><i data-icon="copy"></i></button></div></div>
     <div class="dataRow"><div class="caption">API Key</div><div class="value"><span id="key">未启动</span><button class="icon" id="copyKey" title="复制 API Key" aria-label="复制 API Key"><i data-icon="copy"></i></button></div></div>
     <div class="dataRow"><div class="caption">Model ID</div><div class="value"><code id="model" class="muted">待连接项目</code><button class="icon" data-copy="model" title="复制 Model ID" aria-label="复制 Model ID"><i data-icon="copy"></i></button></div></div>
-    <div class="bottom"><button class="text" id="settings"><i data-icon="settings"></i>端口设置</button><a href="#api" class="text accent">接入指南<i data-icon="arrow"></i></a></div>
+    <div class="bottom"><button class="text" id="settings"><i data-icon="settings"></i>端口说明</button><a href="#api" class="text accent">接入指南<i data-icon="arrow"></i></a></div>
    </section>
   </div>
  </section>
@@ -78,7 +78,7 @@
  </section>
  <section id="api" hidden>
   <div class="panel subpage">
-   <div class="heading"><h2><i data-icon="code"></i>API 接入</h2><button class="text" id="portLink"><i data-icon="settings"></i>端口设置</button></div>
+   <div class="heading"><h2><i data-icon="code"></i>API 接入</h2><button class="text" id="portLink"><i data-icon="settings"></i>端口说明</button></div>
    <p id="apiNote"></p>
    <p>把 Base URL 填入客户端，使用控制台复制的 API Key，认证头为 <code>x-goog-api-key</code>。模型由 Flow 页面决定。</p>
    <div class="codebox"><button class="icon" data-copy="sample" title="复制调用示例" aria-label="复制调用示例"><i data-icon="copy"></i></button><pre id="sample"></pre></div>
@@ -105,9 +105,9 @@
 </dialog>
 <dialog id="guide"><div class="heading"><h2>使用帮助</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
 <ol><li>按「连接指南」加载扩展，连接已打开的 Flow 项目。</li><li>进入「所有媒体」，选择图片模型和 x1。</li><li>输入提示词，可选择比例、拖入或粘贴最多 4 张参考图，合计不超过 12 MiB。点击「生成图片」后，提示词和参考图将发送到 Google Flow。</li><li>生成完成后下载原图。中途断开请先检查项目，避免重复扣费。</li></ol>
-<p>通过 Agent 使用时可开启 API 服务。关闭网页不会停止后台进程，退出控制台也可以在启动终端按 Ctrl+C。</p><button id="exit"><i data-icon="power"></i>退出控制台</button></dialog>
-<dialog id="portDialog"><div class="heading"><h2>API 端口设置</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
-<form id="portForm"><p id="portHelp"></p><label for="port">本机端口</label><input id="port" min="1" max="65535" type="number" required><button class="primary" id="savePort">保存设置</button></form></dialog>
+<p>控制台和 API 共用一个服务。关闭标签页后服务继续运行。点击下方按钮或在启动终端按 Ctrl+C 可同时停止两者。</p><button id="exit"><i data-icon="power"></i>退出服务</button></dialog>
+<dialog id="portDialog"><div class="heading"><h2>共用端口说明</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
+<p id="portHelp"></p><pre>flow web --port 8877</pre><button class="primary close">知道了</button></dialog>
 <dialog id="preview"><div class="heading"><h2>生成结果</h2><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div><img id="full" alt="生成原图"><p id="description"></p><div class="actions"><button id="reuse">复用提示词</button><a id="download" class="primary" download><i data-icon="download"></i>下载原图</a></div></dialog>
 <dialog id="confirm"><h2 id="question"></h2><p id="detail"></p><div class="actions"><button class="close">取消</button><button class="primary" id="accept">确认</button></div></dialog>
 <div id="toast" role="status" hidden></div>

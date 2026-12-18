@@ -11,15 +11,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
 const defaultAPIPort = 8765
-const apiUsage = `flow api [--port 8765] [--copy-key]   启动前台服务，可选复制本机密钥
+const apiUsage = `flow api [--port 8765] [--copy-key]   启动或复用控制台和 API，可选复制本机密钥
 flow api info [--port 8765] [--json]  查询服务、当前模型和接入参数
 flow api models [--json]              离线列出本机兼容的 Model ID
 
@@ -44,17 +42,11 @@ func runAPI(args []string) error {
 	if flags.NArg() != 0 || *port < 1 || *port > 65535 {
 		return errors.New(apiUsage)
 	}
+	return runService(launchOptions{port: *port, explicit: explicitPort(flags), api: true, copyKey: *copyKey})
+}
+
+func (h *apiHandler) initKey(opts launchOptions) error {
 	key := strings.TrimSpace(os.Getenv("FLOW_API_KEY"))
-	addr := "127.0.0.1:" + strconv.Itoa(*port)
-	if addr == bridgeAddr {
-		return errors.New("8768 是扩展连接端口，请指定其他 API 端口。")
-	}
-	listener, err := net.Listen("tcp4", addr)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	restoreClient()
 	temporary := key == ""
 	if temporary {
 		token, err := newRequest("")
@@ -62,11 +54,11 @@ func runAPI(args []string) error {
 			return err
 		}
 		key = "flow-" + token.ID
-		if !*copyKey {
+		if opts.api && !opts.copyKey {
 			fmt.Fprintln(os.Stderr, "仅本次有效的本机密钥", key)
 		}
 	}
-	if *copyKey {
+	if opts.copyKey {
 		if err := copyAPIKey(key); err != nil {
 			return fmt.Errorf("复制本机密钥失败，服务未启动：%w", err)
 		}
@@ -76,9 +68,15 @@ func runAPI(args []string) error {
 		fmt.Fprintln(os.Stderr, "在此终端输入 c 并回车可复制本机 API 密钥。")
 		go handleKeyCopy(os.Stdin, os.Stderr, key, copyAPIKey)
 	}
-	srv := localServer(&apiHandler{key: key, temporary: temporary, generate: generateViaFlow})
-	fmt.Fprintf(os.Stderr, "Flow API 已启动，按 Ctrl+C 停止。\nBase URL   http://%s\n认证头     x-goog-api-key\n另开终端运行 flow api info --port %d 查看当前模型，或运行 flow api models 列出所有 Model ID。\n", addr, *port)
-	return srv.Serve(listener)
+	h.key, h.temporary = key, temporary
+	return nil
+}
+
+func (h *apiHandler) keySource() string {
+	if h.temporary {
+		return "temporary"
+	}
+	return "FLOW_API_KEY"
 }
 
 type imageResult struct {
@@ -89,6 +87,7 @@ type apiHandler struct {
 	key       string
 	temporary bool
 	busy      atomic.Bool
+	paused    atomic.Bool
 	generate  func(context.Context, imageRequest) (imageResult, error)
 }
 
@@ -113,6 +112,18 @@ func (h *apiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 403, "PERMISSION_DENIED", "仅支持本机程序调用。")
 		return
 	}
+	if h.paused.Load() {
+		// A 5xx on generation could make an SDK retry after the API resumes.
+		if r.Method != http.MethodGet {
+			apiError(w, 400, "FAILED_PRECONDITION", "API 已暂停，未提交。")
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1beta/models" {
+			w.Header().Set("X-Nano-Flow-Key-Source", h.keySource())
+		}
+		apiError(w, 503, "UNAVAILABLE", "API 已暂停，请在控制台启用或运行 flow api。")
+		return
+	}
 	key := r.Header.Get("x-goog-api-key")
 	if key == "" {
 		key = r.URL.Query().Get("key")
@@ -120,11 +131,7 @@ func (h *apiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(h.key)) != 1 {
 		// Discovery never sends a key, including to an unrelated service on this port.
 		if r.Method == http.MethodGet && r.URL.Path == "/v1beta/models" {
-			source := "FLOW_API_KEY"
-			if h.temporary {
-				source = "temporary"
-			}
-			w.Header().Set("X-Nano-Flow-Key-Source", source)
+			w.Header().Set("X-Nano-Flow-Key-Source", h.keySource())
 		}
 		apiError(w, 401, "UNAUTHENTICATED", "请设置本机 Flow API 密钥。")
 		return
@@ -184,6 +191,11 @@ func (h *apiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.busy.Store(false)
+	// A pause may have completed while the request body was being read.
+	if h.paused.Load() {
+		apiError(w, 400, "FAILED_PRECONDITION", "API 已暂停，未提交。")
+		return
+	}
 	result, err := h.generate(r.Context(), req)
 	if err != nil {
 		// Do not invite automatic SDK retries after Flow may have accepted a job.
@@ -197,8 +209,6 @@ func (h *apiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, result.response(interactions, r.Header.Get("Api-Revision")))
 }
 
-var crop = regexp.MustCompile(`(?:crop_|aspect_ratio_)?([0-9]+)\s*[_:：/]\s*([0-9]+)`)
-
 func checkSettings(status map[string]any, req imageRequest) (string, string, error) {
 	settings, _ := status["settings"].(string)
 	if status["directMode"] != true || status["editor"] != true || status["submit"] != true || status["draft"] != false {
@@ -210,27 +220,11 @@ func checkSettings(status map[string]any, req imageRequest) (string, string, err
 	if err := validateOptions(req.Ratio, req.References); err != nil {
 		return "", "", err
 	}
-	model, _ := pageModel(settings)
+	model, _ := pageSelection(status)
 	if model == nil {
 		return "", "", errors.New("请先在 Flow 选择 Nano Banana 图片模型。")
 	}
 	return settings, model.Name, nil
-}
-
-func pageModel(settings string) (*imageModel, string) {
-	label := strings.TrimSpace(strings.TrimPrefix(settings, "🍌"))
-	aspect := ""
-	label = strings.Replace(label, "crop_square", "crop_1_1", 1)
-	if ratio := crop.FindStringSubmatch(label); len(ratio) == 3 {
-		label = strings.TrimSpace(strings.SplitN(label, ratio[0], 2)[0])
-		aspect = ratio[1] + ":" + ratio[2]
-	}
-	for i := range imageModels {
-		if strings.EqualFold(label, imageModels[i].Label) {
-			return &imageModels[i], aspect
-		}
-	}
-	return nil, aspect
 }
 
 // Read-only discovery stays separate from generation. The agent composer

@@ -99,7 +99,7 @@ func TestBridgeLifecycle(t *testing.T) {
 	const key = "u/1/project/boat"
 	profile := strings.Repeat("a", 32)
 	pic := sampleReference(t)
-	status, _ := json.Marshal(params{"connected": true, "autoSubmit": true, "originalImages": true, "projectKey": key, "settings": "Nano Banana 3 crop_1_1 x1", "count": 1, "submit": true, "directMode": true, "editor": true, "draft": false})
+	status, _ := json.Marshal(params{"connected": true, "autoSubmit": true, "originalImages": true, "projectKey": key, "settings": "🍌 Nano Banana 3 crop_portrait x1", "count": 1, "submit": true, "directMode": true, "editor": true, "draft": false})
 	respond := func(c *websocket.Conn) {
 		go func() {
 			for {
@@ -181,6 +181,12 @@ func testBrowserAPI(t *testing.T, c *bridge, original []byte) {
 			t.Error(err)
 		}
 	}()
+	for _, command := range []string{"status", "doctor"} {
+		page, err := cli([]string{command})
+		if err != nil || page["modelId"] != "gemini-nano-banana-3" || page["aspectRatio"] != "3:4" || page["count"] != float64(1) {
+			t.Fatal(command, page, err)
+		}
+	}
 	path := filepath.Join(t.TempDir(), "cli.png")
 	if _, err := cli([]string{"generate", "blue boat", "-o", path}); err != nil {
 		t.Fatal("CLI", err)

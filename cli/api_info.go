@@ -24,8 +24,13 @@ func probeAPI(baseURL string) (string, string) {
 	}
 	defer resp.Body.Close()
 	source := resp.Header.Get("X-Nano-Flow-Key-Source")
-	if resp.StatusCode == http.StatusUnauthorized && (source == "temporary" || source == "FLOW_API_KEY") {
-		return "running", source
+	if source == "temporary" || source == "FLOW_API_KEY" {
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			return "running", source
+		case http.StatusServiceUnavailable:
+			return "paused", source
+		}
 	}
 	return "unrecognized", ""
 }
@@ -55,14 +60,9 @@ func apiInfo(baseURL, server, source string, page map[string]any) map[string]any
 		if count, ok := page["count"].(float64); ok && count >= 1 && count <= 4 && float64(int(count)) == count {
 			out["count"] = count
 		}
-		settings, _ := page["settings"].(string)
-		m, aspect := pageModel(settings)
-		if m != nil {
-			id = m.Name
-			out["modelId"], out["modelName"] = id, m.Label
-		}
-		if aspect != "" {
-			out["aspectRatio"] = aspect
+		describeSelection(out, page)
+		if modelID, ok := out["modelId"].(string); ok {
+			id = modelID
 		}
 	}
 	out["generateContentUrl"] = baseURL + "/v1beta/models/" + id + ":generateContent"
@@ -72,6 +72,8 @@ func apiInfo(baseURL, server, source string, page map[string]any) map[string]any
 			out["code"], out["action"], out["message"] = "COUNT_MISMATCH", "SELECT_X1", "请在 Flow 中选择 x1。"
 		case out["modelId"] == nil:
 			out["code"], out["action"], out["message"] = "UNKNOWN_MODEL", "SELECT_MODEL", "请在 Flow 中选择可识别的 Nano Banana 图片模型。"
+		case server == "paused":
+			out["code"], out["action"], out["message"] = "API_PAUSED", "START_API", "API 已暂停，请在控制台启用或运行 flow api。"
 		case server == "unrecognized":
 			out["code"], out["action"], out["message"] = "API_UNRECOGNIZED", "CHECK_PORT", "无法确认服务身份，请核对端口和版本。"
 		case server != "running":
@@ -96,6 +98,8 @@ func printAPIInfo(w io.Writer, info map[string]any, port int) {
 	switch info["serverStatus"] {
 	case "running":
 		fmt.Fprintln(w, "API 服务         运行中")
+	case "paused":
+		fmt.Fprintln(w, "API 服务         已暂停，可运行 flow api 恢复")
 	case "unrecognized":
 		fmt.Fprintln(w, "API 服务         端口有响应，无法确认是新版 Nano Flow")
 	default:
@@ -160,7 +164,12 @@ func runAPIQuery(args []string, w io.Writer) error {
 		printModels(w)
 		return nil
 	}
-	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if !explicitPort(flags) {
+		if active, err := existingService(launchOptions{}); err == nil {
+			port = active
+		}
+	}
+	baseURL := "http://" + localAddr(port)
 	server, source := probeAPI(baseURL)
 	info := apiInfo(baseURL, server, source, doctor(probeStatus()))
 	if *asJSON {

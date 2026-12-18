@@ -146,6 +146,26 @@ test('respects count and filters old and unrelated tiles', async t => {
   assert.deepEqual(f.calls, ['measure', 'mousePressed', 'mouseReleased'])
 })
 
+test('model, aspect and count are independent, including unknown icons', async t => {
+  const f = await fixture(t)
+  const button = f.doc.querySelector('.settings-trigger-button')
+  for (const [raw, model, ratio, count] of [
+    ['🍌 Nano Banana 3 crop_portrait x1', 'Nano Banana 3', '3:4', 1],
+    ['Nano Banana 2.1 crop_landscape ×2', 'Nano Banana 2.1', '4:3', 2],
+    ['Nano Banana 2 Lite crop_square x3', 'Nano Banana 2 Lite', '1:1', 3],
+    ['Nano Banana Pro aspect_ratio_9_16 x4', 'Nano Banana Pro', '9:16', 4],
+    ['Nano Banana 3 crop_future x1', 'Nano Banana 3', '', 1],
+    ['Nano Banana x1', 'Nano Banana', '', 1],
+    ['Nano Banana 3 4：5 x1', 'Nano Banana 3', '4:5', 1],
+    ['Nano Banana 3 crop_square x2 x1', 'Nano Banana 3', '1:1', 0]
+  ]) {
+    button.textContent = raw
+    const { status } = await f.call('status')
+    assert.deepEqual([status.settings, status.modelName, status.aspectRatio, status.count], [raw, model, ratio, count])
+  }
+  assert.equal(f.submits, 0)
+})
+
 const single = 'Nano Banana 3 crop_16_9 x1'
 async function apiFixture(t) {
   const f = await fixture(t)
@@ -155,7 +175,7 @@ async function apiFixture(t) {
 }
 
 const ref = { mimeType: 'image/png', data: 'iVBORw0KGgo=' }
-function ratioMenu(f) {
+function ratioMenu(f, change = (raw, ratio) => raw.replace('crop_16_9', 'crop_' + ratio.replace(':', '_'))) {
   const settings = f.doc.querySelector('.settings-trigger-button')
   const overlay = f.doc.querySelector('.cdk-overlay-container')
   settings.onclick = () => {
@@ -163,12 +183,12 @@ function ratioMenu(f) {
     const menu = overlay.querySelector('button')
     menu.onkeydown = event => { if (event.key === 'Escape') overlay.replaceChildren() }
     menu.onclick = () => {
-      for (const ratio of ['1:1', '9:16', '16:9']) {
+      for (const ratio of ['1:1', '9:16', '16:9', '3:4', '4:3']) {
         const item = f.doc.createElement('button')
         item.setAttribute('role', 'menuitemradio')
         item.textContent = ratio + ' 照片'
         item.onclick = () => {
-          settings.textContent = settings.textContent.replace('crop_16_9', 'crop_' + ratio.replace(':', '_'))
+          settings.textContent = change(settings.textContent, ratio)
           overlay.querySelectorAll('[role=menuitemradio]').forEach(el => el.remove())
         }
         overlay.append(item)
@@ -187,6 +207,29 @@ test('API request applies ratio and references before one submit', async t => {
   assert.match(f.doc.querySelector('.settings-trigger-button').textContent, /crop_9_16 x1/)
   assert.deepEqual(f.captured, ['boat'])
   assert.equal(f.submits, 1)
+})
+
+test('switches portrait to landscape and verifies the selected ratio', async t => {
+  const f = await apiFixture(t)
+  const original = '🍌 Nano Banana 3 crop_portrait x1'
+  f.doc.querySelector('.settings-trigger-button').textContent = original
+  ratioMenu(f, (raw, ratio) => ratio === '4:3' ? raw.replace('crop_portrait', 'crop_landscape') : raw)
+  f.onSubmit = label => f.tile('scene', label)
+  const result = await f.call('generateWithOptions', { expectedSettings: original, aspectRatio: '4:3' })
+  assert.equal(result.done, true)
+  assert.equal(f.submits, 1)
+})
+
+test('changing ratio cannot silently change the model or count', async t => {
+  for (const changed of ['Nano Banana 2 crop_portrait x1', 'Nano Banana 3 crop_portrait x2']) {
+    const f = await apiFixture(t)
+    ratioMenu(f, () => changed)
+    const result = await f.call('generateWithOptions', { aspectRatio: '3:4', references: [ref] })
+    assert.match(result.error, /模型或张数已变化/)
+    assert.equal(f.uploads.length, 0)
+    assert.equal(f.field.textContent, '')
+    assert.equal(f.submits, 0)
+  }
 })
 
 test('unsupported ratio fails before reference upload or entering text', async t => {

@@ -24,14 +24,25 @@ func pipeInfo() (string, string, error) {
 	return `\\.\pipe\nano-flow-bridge-` + sid, sid, nil
 }
 func listenIPC() (net.Listener, error) {
+	return listenLocal("")
+}
+func listenLocal(suffix string) (net.Listener, error) {
 	name, sid, err := pipeInfo()
 	if err != nil {
 		return nil, err
 	}
-	return winio.ListenPipe(name, &winio.PipeConfig{
+	return winio.ListenPipe(name+suffix, &winio.PipeConfig{
 		SecurityDescriptor: "D:P(A;;GA;;;" + sid + ")",
 		InputBufferSize:    65536, OutputBufferSize: 65536,
 	})
+}
+func dialLocal(suffix string) (net.Conn, error) {
+	name, _, err := pipeInfo()
+	if err != nil {
+		return nil, err
+	}
+	timeout := time.Second
+	return winio.DialPipe(name+suffix, &timeout)
 }
 func dialIPC() (net.Conn, error) { return dialClient(false) }
 func dialClient(legacy bool) (net.Conn, error) {

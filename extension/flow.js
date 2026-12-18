@@ -17,7 +17,7 @@ const createFlowDriver = (origin, key) => {
   const editor = () => one(editorSelector)
   const modeSwitch = () => one('flow-agent-mode-switch button[aria-pressed]')
   const direct = () => modeSwitch()?.getAttribute('aria-pressed') === 'false' && !!setting()
-  const imageModel = () => /Nano Banana|\bImagen\b/i.test(text(setting()))
+  const imageModel = () => /^(?:Nano Banana|Imagen)\b/i.test(modelOf(text(setting())))
   const label = el => clean(el.getAttribute('aria-label') || el.getAttribute('title') || text(el))
   const enabled = el => el && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
   const media = () => [...document.querySelectorAll(tileSelector)]
@@ -43,6 +43,7 @@ const createFlowDriver = (origin, key) => {
 
   function status() {
     const field = editor()
+    const settings = text(setting())
     const isDirect = direct()
     const toggle = modeSwitch()
     const draft = hasDraft(field)
@@ -58,8 +59,10 @@ const createFlowDriver = (origin, key) => {
       editor: !!field,
       submit: !!submit(),
       draft,
-      settings: text(setting()),
-      count: count(),
+      settings,
+      modelName: modelOf(settings),
+      aspectRatio: ratioOf(settings),
+      count: count(settings),
       visibleImages: media().filter(visible).length,
       busy: !!job
     }
@@ -92,8 +95,27 @@ const createFlowDriver = (origin, key) => {
     throw new Error(typeof message === 'function' ? message() : message)
   }
 
-  function count() {
-    return Number(text(setting()).match(/[x×]\s*([1-4])\s*$/i)?.[1] || 0)
+  // Keep the original settings string for the pre-submit checks. A new icon
+  // can hide the exact ratio without changing the model or batch size.
+  const countPattern = /(?:^|\s)[x×]\s*(\d+)(?=\s|$)/gi
+  const numericRatio = /(?:\b(?:crop|aspect_ratio)_|\b)([1-9]\d?)\s*[_:：/]\s*([1-9]\d?)\b/i
+  const ratioIcons = { crop_square: '1:1', crop_portrait: '3:4', crop_landscape: '4:3' }
+
+  function modelOf(value) {
+    return clean(value.replace(/^🍌/u, '').replace(countPattern, ' ')
+      .replace(numericRatio, ' ').replace(/\b(?:crop|aspect_ratio)_[\w-]+/gi, ' '))
+  }
+
+  function count(value = text(setting())) {
+    const matches = [...value.matchAll(countPattern)]
+    return matches.length === 1 && /^[1-4]$/.test(matches[0][1]) ? Number(matches[0][1]) : 0
+  }
+
+  function ratioOf(value) {
+    const m = value.match(numericRatio)
+    if (m) return m[1] + ':' + m[2]
+    const icon = value.match(/\bcrop_\w+\b/i)?.[0].toLowerCase()
+    return ratioIcons[icon] || ''
   }
 
   function checkEmpty() {
@@ -157,17 +179,11 @@ const createFlowDriver = (origin, key) => {
     checkEmpty()
   }
 
-  const ratioPattern = /(?:crop_|aspect_ratio_)?(\d{1,2})\s*[_:：/]\s*(\d{1,2})(?!\d)|crop_square/i
-  function ratioOf(value) {
-    const m = value.match(ratioPattern)
-    return !m ? '' : m[1] ? m[1] + ':' + m[2] : '1:1'
-  }
-
   async function selectRatio(ratio, original) {
     if (!ratio || ratioOf(original) === ratio) return
     const trigger = () => one('.cdk-overlay-container flow-aspect-ratio-menu button')
-    const items = () => all('.cdk-overlay-container button[role="menuitemradio"]')
-      .filter(b => ratioOf(text(b)) || ratioOf(label(b)))
+    const value = b => ratioOf(label(b) + ' ' + text(b))
+    const items = () => all('.cdk-overlay-container button[role="menuitemradio"]').filter(value)
     const unchanged = () => {
       checkEmpty()
       if (!direct() || text(setting()) !== original) throw new Error('切换比例前网页设置已变化，未提交。')
@@ -180,7 +196,6 @@ const createFlowDriver = (origin, key) => {
       if (!enabled(menu)) throw new Error('宽高比菜单不可用，未提交。')
       menu.click()
       const choices = await waitFor(() => items().length && items(), 3500, '未读取到可用比例，未提交。')
-      const value = b => ratioOf(text(b)) || ratioOf(label(b))
       const matches = choices.filter(b => enabled(b) && value(b) === ratio)
       if (matches.length !== 1)
         throw new Error('无法选择比例 ' + ratio + '，当前可选 ' + choices.filter(enabled).map(value).join('、') + '。')
@@ -200,7 +215,8 @@ const createFlowDriver = (origin, key) => {
     await waitFor(() => !trigger() && !items().length, 3500, '请关闭宽高比菜单。')
     checkEmpty()
     const current = text(setting())
-    if (!direct() || ratioOf(current) !== ratio || original.replace(ratioPattern, '') !== current.replace(ratioPattern, ''))
+    if (!direct() || ratioOf(current) !== ratio || !modelOf(original) ||
+        modelOf(original) !== modelOf(current) || count(original) !== count(current))
       throw new Error('切换比例时模型或张数已变化，未提交。')
   }
 

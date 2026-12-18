@@ -10,14 +10,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,8 +31,8 @@ type console struct {
 	working     atomic.Bool
 	exit        context.CancelFunc
 	mu          sync.Mutex
-	server      *http.Server
-	api         *apiHandler
+	closing     bool
+	api         apiHandler
 	port        int
 }
 
@@ -51,54 +49,59 @@ func openConsole(url string) error {
 
 func runWeb(args []string) error {
 	flags := flag.NewFlagSet("flow web", flag.ContinueOnError)
-	port := flags.Int("port", 8766, "控制台端口")
+	port := flags.Int("port", defaultAPIPort, "控制台和 API 端口")
 	noOpen := flags.Bool("no-open", false, "仅打印地址，不打开浏览器")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *port < 1 || *port > 65535 {
-		return errors.New("用法：flow web [--port 8766] [--no-open]")
+		return errors.New("用法：flow web [--port 8765] [--no-open]")
 	}
-	host := "127.0.0.1:" + strconv.Itoa(*port)
-	if host == bridgeAddr {
-		return errors.New("8768 是扩展连接端口，请指定其他控制台端口。")
-	}
-	l, err := net.Listen("tcp4", host)
-	explicit := false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "port" {
-			explicit = true
-		}
-	})
-	if err != nil && !explicit {
-		l, err = net.Listen("tcp4", "127.0.0.1:0")
-		if err == nil {
-			host = l.Addr().String()
-		}
-	}
+	return runService(launchOptions{port: *port, explicit: explicitPort(flags), open: !*noOpen})
+}
+
+func runService(opts launchOptions) error {
+	l, owner, actual, err := listenService(opts)
 	if err != nil {
-		return fmt.Errorf("无法监听 %s，请用 flow web --port 指定空闲端口：%w", host, err)
+		return err
 	}
+	host := localAddr(actual)
+	url := "http://" + host + "/"
+	if l == nil {
+		fmt.Println("Nano Flow 已在运行，复用", url)
+		if opts.copyKey {
+			fmt.Println("本机 API 密钥已复制到系统剪贴板。")
+		}
+		if opts.open {
+			return openConsole(url)
+		}
+		return nil
+	}
+	defer owner.Close()
 	defer l.Close()
-	restoreClient()
 	nonce, err := newRequest("")
 	if err != nil {
 		return err
 	}
-	ui := &console{host: host, token: nonce.ID, port: defaultAPIPort}
-	srv := localServer(ui)
-	url := "http://" + host + "/"
-	fmt.Printf("Nano Flow 控制台  %s\n请保持此窗口打开。按 Ctrl+C 退出控制台及其启动的 API。\n", url)
+	ui := &console{host: host, token: nonce.ID, port: actual}
+	ui.api.generate = generateViaFlow
+	if err = ui.api.initKey(opts); err != nil {
+		return err
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	ui.exit = cancel
-	if !*noOpen {
+	srv := localServer(ui)
+	go ui.advertise(owner)
+	fmt.Printf("Nano Flow 控制台和 API  %s\n请保持此窗口打开。按 Ctrl+C 退出服务。\n", url)
+	if opts.open {
 		go func() {
 			if err := openConsole(url); err != nil {
 				fmt.Println("请手动打开上方地址。")
 			}
 		}()
 	}
+	go restoreClient()
 	done := make(chan struct{})
 	go func() {
 		<-ctx.Done()
@@ -110,11 +113,6 @@ func runWeb(args []string) error {
 	err = srv.Serve(l)
 	cancel()
 	<-done
-	ui.mu.Lock()
-	if ui.server != nil {
-		ui.server.Close()
-	}
-	ui.mu.Unlock()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -122,6 +120,10 @@ func runWeb(args []string) error {
 }
 
 func (ui *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/v1beta/") {
+		ui.api.ServeHTTP(w, r)
+		return
+	}
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -161,7 +163,6 @@ func (ui *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	var input struct {
 		Browser, Prompt, Ratio, Project, Settings string
-		Port                                      int
 		References                                []reference
 	}
 	limit := int64(2048)
@@ -186,12 +187,14 @@ func (ui *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		ui.mu.Lock()
-		active := ui.api != nil && ui.api.busy.Load()
-		ui.mu.Unlock()
-		if active {
+		if !ui.api.busy.CompareAndSwap(false, true) {
+			ui.mu.Unlock()
 			err = errors.New(busyMessage)
 			break
 		}
+		ui.closing = true
+		ui.api.paused.Store(true)
+		ui.mu.Unlock()
 		ui.exit()
 	case "/state":
 		result = ui.state()
@@ -203,8 +206,8 @@ func (ui *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err = control(args)
 	case "/stop", "/prepare":
 		result, err = cli([]string{r.URL.Path[1:]})
-	case "/api/start", "/api/stop", "/api/copy", "/api/port":
-		err = ui.manageAPI(r.URL.Path, input.Port)
+	case "/api/start", "/api/stop", "/api/copy":
+		err = ui.manageAPI(r.URL.Path)
 	case "/generate":
 		prompt := strings.TrimSpace(input.Prompt)
 		if prompt == "" || utf8.RuneCountInString(prompt) > 10000 || input.Project == "" || input.Settings == "" {
@@ -257,75 +260,32 @@ func (ui *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (ui *console) state() params {
 	page := doctor(probeStatus())
-	ui.mu.Lock()
-	port, owned := ui.port, ui.server != nil
-	ui.mu.Unlock()
-	base := "http://127.0.0.1:" + strconv.Itoa(port)
-	server, source := probeAPI(base)
-	info := apiInfo(base, server, source, page)
-	info["owned"] = owned
-	info["port"] = port
+	server := "running"
+	if ui.api.paused.Load() {
+		server = "paused"
+	}
+	info := apiInfo("http://"+ui.host, server, ui.api.keySource(), page)
+	info["owned"] = true
+	info["port"] = ui.port
 	return params{"page": page, "api": info}
 }
 
-func (ui *console) manageAPI(action string, port int) error {
+func (ui *console) manageAPI(action string) error {
 	ui.mu.Lock()
 	defer ui.mu.Unlock()
+	if ui.closing {
+		return errors.New("服务正在退出。")
+	}
 	switch action {
-	case "/api/port":
-		if ui.server != nil {
-			return errors.New("请先停止控制台启动的 API。")
-		}
-		if port < 1 || port > 65535 || ui.host == "127.0.0.1:"+strconv.Itoa(port) || "127.0.0.1:"+strconv.Itoa(port) == bridgeAddr {
-			return errors.New("请选择未被控制台或扩展占用的有效端口。")
-		}
-		ui.port = port
 	case "/api/start":
-		if ui.server != nil {
-			return errors.New("服务已启动。")
-		}
-		key := strings.TrimSpace(os.Getenv("FLOW_API_KEY"))
-		temporary := key == ""
-		if temporary {
-			nonce, err := newRequest("")
-			if err != nil {
-				return err
-			}
-			key = "flow-" + nonce.ID
-		}
-		l, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(ui.port))
-		if err != nil {
-			return errors.New("无法启动 API，请检查端口是否已占用。")
-		}
-		ui.api = &apiHandler{key: key, temporary: temporary, generate: generateViaFlow}
-		srv := localServer(ui.api)
-		ui.server = srv
-		go func() {
-			_ = srv.Serve(l)
-			ui.mu.Lock()
-			defer ui.mu.Unlock()
-			if ui.server == srv {
-				ui.server = nil
-				ui.api = nil
-			}
-		}()
+		ui.api.paused.Store(false)
 	case "/api/stop":
-		if ui.server == nil {
-			return errors.New("只能关闭本控制台启动的 API。")
-		}
 		if !ui.api.busy.CompareAndSwap(false, true) {
 			return errors.New(busyMessage)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		err := ui.server.Shutdown(ctx)
-		ui.server = nil
-		ui.api = nil
-		return err
+		ui.api.paused.Store(true)
+		ui.api.busy.Store(false)
 	case "/api/copy":
-		if ui.api == nil {
-			return errors.New("外部服务请在其终端输入 c 并回车复制。")
-		}
 		if err := copyAPIKey(ui.api.key); err != nil {
 			return errors.New("复制失败，请检查系统剪贴板。")
 		}

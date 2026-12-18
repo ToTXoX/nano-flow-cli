@@ -262,6 +262,7 @@ func receive(r io.Reader, q Request, path string, sink func([]byte)) (map[string
 			if json.Unmarshal(reply.Status, &status) != nil || status == nil {
 				return nil, errors.New("状态无效")
 			}
+			describeSelection(status, status)
 			return status, nil
 		}
 		if reply.Count < 1 || reply.Count > 4 || (count != 0 && reply.Count != count) {

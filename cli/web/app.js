@@ -72,7 +72,7 @@ async function request(action,body={}){
 }
 function setBusy(on,action){
  busy=on
- for(const el of all('.hero button,#generate,#toggle,#refresh,#copyKey,#savePort,#exit'))el.disabled=on
+ for(const el of all('.hero button,#generate,#toggle,#refresh,#copyKey,#exit'))el.disabled=on
  $('refresh').classList.toggle('loading',on)
  const generating=on&&action==='generate'
  $('generate').classList.toggle('loading',generating)
@@ -93,26 +93,26 @@ async function refresh(){
  document.querySelector('[data-copy=extensionPath]').disabled=!p.extensionPath||p.updateRequired
  $('flowStatus').lastElementChild.textContent=p.code==='BUSY'?'任务中':connected?'已连接':bound?'待恢复':p.code==='BIND_REQUIRED'?'扩展在线':'未连接'
  $('flowStatus').classList.toggle('good',connected)
- $('summary').textContent=connected?[p.project,p.browser==='edge'?'Edge':'Chrome',p.ready?p.settings:p.message].filter(Boolean).join('   ·   '):
+ const selection=p.modelName?[p.modelName,p.aspectRatio,'x'+p.count].filter(Boolean).join('  ·  '):p.settings
+ $('summary').textContent=connected?[p.project,p.browser==='edge'?'Edge':'Chrome',p.ready?selection:p.message].filter(Boolean).join('   ·   '):
   p.code==='FLOW_NOT_CONNECTED'?(p.extensionPath&&!p.updateRequired?'打开一个 Flow 项目，然后连接。':hint):p.message
  $('connectGroup').hidden=bound
  $('prepare').hidden=p.code!=='MODE_SWITCH_REQUIRED'
  $('stop').hidden=p.code==='FLOW_NOT_CONNECTED'
  $('connectionHelp').hidden=connected
  $('base').textContent=a.baseUrl
- $('key').textContent=a.owned?'••••••••••••••••':a.running?'在服务终端输入 c 复制':'启动服务后可复制'
- $('key').classList.toggle('mask',a.owned)
+ $('key').textContent='••••••••••••••••'
+ $('key').classList.add('mask')
  $('model').textContent=a.modelId||(connected?'未识别图片模型':'连接项目后显示')
  const modelButton=document.querySelector('[data-copy=model]')
  modelButton.title=a.modelId?'复制 Model ID':'查看兼容模型'
  modelButton.setAttribute('aria-label',modelButton.title)
  modelButton.replaceChildren(icon(a.modelId?'copy':'arrow'))
  $('model').classList.toggle('muted',!a.modelId)
- $('server').textContent=a.owned?'运行中':a.running?'外部运行中':a.serverStatus==='unrecognized'?'端口占用':'未启动'
+ $('server').textContent=a.running?'运行中':'已暂停'
  $('server').classList.toggle('active',a.running)
  $('toggle').setAttribute('aria-checked',String(a.running))
- $('toggle').setAttribute('aria-disabled',String(a.running&&!a.owned))
- $('toggle').title=a.owned?'停止 API 服务':a.running?'外部服务由其启动终端管理':'启动 API 服务'
+ $('toggle').title=a.running?'暂停 API 服务':'启用 API 服务'
  $('apiNote').textContent=a.baseUrl+' · '+$('server').textContent+' · '+a.message
  $('sample').textContent='from google import genai\nimport os\n\nclient = genai.Client(\n    api_key=os.environ["FLOW_API_KEY"],\n    http_options={"base_url": "'+a.baseUrl+'"},\n)\nresult = client.models.generate_content(\n    model="'+(a.modelId||a.models[0].id)+'",\n    contents="白色背景上的一只橙色纸船",\n    config={"response_modalities": ["IMAGE"]},\n)'
  $('models').replaceChildren()
@@ -140,13 +140,13 @@ async function run(action,body={}){
     document.body.classList.add('offline')
     $('local').textContent='已退出'
     $('home').inert=$('api').inert=true
-    $('summary').textContent='控制台已退出。请重新运行 flow web，再刷新此页。'
+    $('summary').textContent='本机服务已退出。请重新运行 flow web，再刷新此页。'
     $('flowStatus').lastElementChild.textContent='离线'
     $('flowStatus').classList.remove('good')
     $('server').textContent='已断开'
     $('toggle').setAttribute('aria-checked','false')
     location.hash='home'
-    toast('控制台已退出，仍可在生成记录中下载原图。')
+    toast('本机服务已退出，仍可在生成记录中下载原图。')
     return
    }
    if(action==='generate'){
@@ -157,7 +157,7 @@ async function run(action,body={}){
     if(!document.querySelector('dialog[open]'))preview(item)
     else toast('原图已添加至生成记录。')
    }else if(action==='api/copy')toast('API Key 已复制到系统剪贴板')
-   else toast(({start:'项目已连接',stop:'已断开连接，浏览器保持打开',prepare:'已切换到直接生图模式','api/start':'API 服务已启动','api/stop':'API 服务已停止','api/port':'端口已更新'})[action])
+   else toast(({start:'项目已连接',stop:'已断开连接，浏览器保持打开',prepare:'已切换到直接生图模式','api/start':'API 服务已启动','api/stop':'API 已暂停'})[action])
   }
   await refresh()
  }catch(err){
@@ -177,7 +177,7 @@ function confirmAction(title,detail,fn){
 }
 $('exit').onclick=()=>{
  $('guide').close()
- confirmAction('退出控制台？','此操作会停止本控制台启动的 API，保留外部服务和浏览器连接。',()=>run('exit'))
+ confirmAction('退出 Nano Flow 服务？','控制台和 API 将同时停止，Flow 项目连接会保留。',()=>run('exit'))
 }
 $('help').onclick=()=>$('guide').showModal()
 all('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close())
@@ -195,19 +195,13 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('browserMenu').hi
 all('[data-browser]').forEach(b=>b.onclick=()=>run('start',{browser:b.dataset.browser}))
 function portSettings(){
  if(!state)return
- const a=state.api
- $('port').value=a.port
- $('port').disabled=$('savePort').disabled=a.owned
- $('portHelp').textContent=a.owned?'请先关闭当前 API 服务，再更改端口。':a.running?'外部服务由启动它的终端管理。可在这里选择其他端口启动独立的 API。':'仅改变本次控制台使用的 API 端口，默认 8765。'
+ $('portHelp').textContent='当前地址为 '+state.api.baseUrl+'。控制台和 API 共用同一端口。要更改端口，请先在使用帮助中退出服务，再运行下方命令，并同步修改客户端的地址。'
  $('portDialog').showModal()
 }
 $('settings').onclick=$('portLink').onclick=portSettings
-$('portForm').onsubmit=e=>{e.preventDefault();$('portDialog').close();run('api/port',{port:Number($('port').value)})}
 $('toggle').onclick=()=>{
  if(!state)return
- const a=state.api
- if(a.owned)confirmAction('停止 API 服务？','已接入此端口的应用将无法继续调用。',()=>run('api/stop'))
- else if(a.serverStatus!=='unreachable')portSettings()
+ if(state.api.running)confirmAction('暂停 API？','控制台会保持运行，恢复 API 后可继续使用原密钥。',()=>run('api/stop'))
  else run('api/start')
 }
 async function copy(value){
@@ -219,10 +213,7 @@ all('[data-copy]').forEach(b=>b.onclick=()=>{
  if(id==='model'&&!state?.api.modelId){location.hash='api';return}
  copy($(id).textContent)
 })
-$('copyKey').onclick=()=>{
- if(state?.api.owned)return run('api/copy')
- toast(state?.api.running?'请在启动该服务的终端输入 c 并回车复制。':'请先启动 API 服务。')
-}
+$('copyKey').onclick=()=>run('api/copy')
 const examples=['夕阳下，一只橙色纸船漂在深蓝色的湖面上，远处是层叠的群山，电影感光影。','雨后的东京小巷，暖色灯笼映在水洼上，复古胶片摄影，细腻颗粒。','一座漂浮在云海中的小小图书馆，柔和的晨光，精细的等距插画。']
 input.oninput=()=>{$('count').textContent=input.value.length;$('clear').hidden=!input.value}
 function fill(value){input.value=value;input.oninput();input.focus()}

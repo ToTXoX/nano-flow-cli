@@ -22,7 +22,7 @@ For help or command discovery, use only `flow --help`, `flow --version` and `flo
 
 ## Local control panel
 
-For an interactive browser dashboard, launch `flow web` or use consolePath from setup. The default address is `http://127.0.0.1:8766/`. Keep the process running while in use. Its optional API service has a separate port. Existing external API services stay under their original process. Never include secrets in a URL.
+For the dashboard, launch `flow web` or use consolePath from setup. When `api.sharedConsole` is true, the dashboard and API share one per-user service at `http://127.0.0.1:8765/` by default. Discover the active address with `flow api info --json`. Reopening the console preserves the current key and API pause state. `flow api` resumes a paused API. Keep the first process running. Exiting the service stops both interfaces. Older builds may use a separate dashboard on port 8766. Never include secrets in a URL.
 
 ## Generate once
 

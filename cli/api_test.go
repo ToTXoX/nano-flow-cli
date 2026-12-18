@@ -109,12 +109,51 @@ func TestAPICheckSettings(t *testing.T) {
 	if _, _, err = checkSettings(state, imageRequest{Ratio: "1:1"}); err != nil {
 		t.Fatal("allow extension to change crop", err)
 	}
-	if m, ratio := pageModel("Nano Banana 3 crop_square x1"); m == nil || ratio != "1:1" {
+	if m, ratio := pageSelection(params{"settings": "Nano Banana 3 crop_square x1"}); m == nil || ratio != "1:1" {
 		t.Fatal(m, ratio)
 	}
 	state["count"] = float64(2)
 	if _, _, err = checkSettings(state, imageRequest{}); err == nil {
 		t.Fatal("extra image")
+	}
+}
+
+func TestIndependentPageSelection(t *testing.T) {
+	for _, tc := range []struct {
+		settings     string
+		model, ratio any
+	}{
+		{"🍌 Nano Banana 3 crop_portrait x1", "gemini-nano-banana-3", "3:4"},
+		{"Nano Banana 2.1 crop_landscape ×1", "gemini-nano-banana-2.1", "4:3"},
+		{"Nano Banana 2 Lite crop_square x1", "gemini-3.1-flash-lite-image", "1:1"},
+		{"Nano Banana 2 aspect_ratio_9_16 x1", "gemini-3.1-flash-image", "9:16"},
+		{"Nano Banana Pro 4：5 x1", "gemini-3-pro-image", "4:5"},
+		{"Nano Banana x1", "gemini-2.5-flash-image", nil},
+		{"Nano Banana 3 crop_future x1", "gemini-nano-banana-3", nil},
+		{"Nano Banana 3 aspect_ratio_unknown x1", "gemini-nano-banana-3", nil},
+		{"Nano Banana 3 Ultra crop_portrait x1", nil, "3:4"},
+		{"Nano Banana 20 crop_16_9 x1", nil, "16:9"},
+		{"Veo 3 crop_landscape x1", nil, "4:3"},
+	} {
+		t.Run(tc.settings, func(t *testing.T) {
+			state := params{"connected": true, "ready": true, "directMode": true, "editor": true, "submit": true, "draft": false, "count": float64(1), "settings": tc.settings}
+			info := apiInfo("http://127.0.0.1:8765", "running", "FLOW_API_KEY", state)
+			if info["modelId"] != tc.model || info["aspectRatio"] != tc.ratio || info["ready"] != (tc.model != nil) {
+				t.Fatal(info)
+			}
+			raw, id, err := checkSettings(state, imageRequest{Ratio: "9:16"})
+			if tc.model == nil {
+				if err == nil {
+					t.Fatal("unexpected model accepted", id)
+				}
+			} else if err != nil || id != tc.model || raw != tc.settings {
+				t.Fatal(raw, id, err)
+			}
+		})
+	}
+	state := params{"settings": "new layout", "modelName": "Nano Banana 2.1", "aspectRatio": "4:5"}
+	if m, ratio := pageSelection(state); m == nil || m.Name != "gemini-nano-banana-2.1" || ratio != "4:5" {
+		t.Fatal(m, ratio)
 	}
 }
 

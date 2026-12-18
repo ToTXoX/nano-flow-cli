@@ -32,10 +32,24 @@ func socketPath(create bool) (string, error) {
 }
 
 func listenIPC() (net.Listener, error) {
+	return listenLocal("")
+}
+func listenLocal(suffix string) (net.Listener, error) {
 	path, err := socketPath(true)
 	if err != nil {
 		return nil, err
 	}
+	// Serialize bind and stale socket removal. A concurrent startup must not
+	// unlink a freshly bound socket before its owner starts listening.
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	path += suffix
 	l, err := net.Listen("unix", path)
 	if !errors.Is(err, syscall.EADDRINUSE) {
 		return l, err
@@ -56,6 +70,13 @@ func listenIPC() (net.Listener, error) {
 		return nil, err
 	}
 	return net.Listen("unix", path)
+}
+func dialLocal(suffix string) (net.Conn, error) {
+	path, err := socketPath(false)
+	if err != nil {
+		return nil, err
+	}
+	return net.DialTimeout("unix", path+suffix, time.Second)
 }
 func dialIPC() (net.Conn, error) { return dialClient(false) }
 func dialClient(legacy bool) (net.Conn, error) {

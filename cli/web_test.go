@@ -22,9 +22,10 @@ func fakeConnection(t *testing.T) {
 }
 
 func TestConsole(t *testing.T) {
+	isolateInstances(t)
 	fakeConnection(t)
 	t.Setenv("FLOW_API_KEY", "not-for-the-browser")
-	ui := &console{host: "127.0.0.1:8766", token: "nonce", port: 8765}
+	ui := &console{host: "127.0.0.1:8765", token: "nonce", port: 8765, api: apiHandler{key: "not-for-the-browser"}}
 	post := func(action, body, origin, token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "http://"+ui.host+"/"+action, strings.NewReader(body))
 		r.Header.Set("Origin", origin)
@@ -43,33 +44,54 @@ func TestConsole(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 	}
-	for _, action := range []string{"api/stop", "api/copy", "generate", "api/port"} {
-		if w := post(action, "{}", origin, ui.token); w.Code != 400 {
-			t.Fatal(action, w.Code)
-		}
+	if w := post("generate", "{}", origin, ui.token); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	if w := post("api/port", "{}", origin, ui.token); w.Code != 404 {
+		t.Fatal("retired port endpoint", w.Code)
 	}
 	for _, body := range []string{"{}{}", "{\"port\":8766}", "{\"port\":8768}", "{\"port\":-5}", "{\"path\":\"file\"}"} {
-		if w := post("api/port", body, origin, ui.token); w.Code != 400 {
+		if w := post("api/start", body, origin, ui.token); w.Code != 400 {
 			t.Fatal(body, w.Code)
 		}
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	get := func(path, key string) int {
+		r := httptest.NewRequest("GET", origin+path, nil)
+		if key != "" {
+			r.Header.Set("x-goog-api-key", key)
+		}
+		w := httptest.NewRecorder()
+		ui.ServeHTTP(w, r)
+		if strings.Contains(w.Body.String(), ui.api.key) {
+			t.Fatal("key leaked")
+		}
+		return w.Code
 	}
-	ui.port = l.Addr().(*net.TCPAddr).Port
-	if w := post("api/start", "{}", origin, ui.token); w.Code != 400 {
-		t.Fatal("replaced external server")
+	if get("/", "") != 200 || get("/v1beta/models", "") != 401 || get("/v1/models", ui.api.key) != 200 {
+		t.Fatal("shared route authentication")
 	}
-	l.Close()
+	if w := post("v1beta/models", "{}", origin, ui.token); w.Code != 403 {
+		t.Fatal("console token must not authorize API", w.Code)
+	}
+	ui.api.busy.Store(true)
+	if w := post("api/stop", "{}", origin, ui.token); w.Code != 400 {
+		t.Fatal("paused active request")
+	}
+	ui.api.busy.Store(false)
+	if w := post("api/stop", "{}", origin, ui.token); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if get("/", "") != 200 || get("/v1beta/models", ui.api.key) != 503 {
+		t.Fatal("pause only API")
+	}
 	if w := post("api/start", "{}", origin, ui.token); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
-	if w := post("state", "{}", origin, ui.token); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("\"owned\":true")) || !bytes.Contains(w.Body.Bytes(), []byte("\"running\":true")) {
-		t.Fatal(w.Code, w.Body)
+	if get("/v1beta/models", "not-for-the-browser") != 200 {
+		t.Fatal("lost original key")
 	}
-	if w := post("api/stop", "{}", origin, ui.token); w.Code != 200 {
-		t.Fatal(w.Code)
+	if w := post("state", "{}", origin, ui.token); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"running":true`)) {
+		t.Fatal(w.Code, w.Body)
 	}
 }
 
@@ -77,6 +99,7 @@ func TestConsoleBrowser(t *testing.T) {
 	if os.Getenv("NANO_FLOW_BROWSER_TEST") != "1" {
 		t.Skip("opt in to local browser tests")
 	}
+	isolateInstances(t)
 	fakeConnection(t)
 	var ready atomic.Bool
 	pic := sampleReference(t)
@@ -106,9 +129,10 @@ func TestConsoleBrowser(t *testing.T) {
 		}()
 		return a, nil
 	}
-	ui := &console{token: "ui-test", port: 8765}
+	ui := &console{token: "ui-test", api: apiHandler{key: "ui-test-key"}}
 	srv := httptest.NewUnstartedServer(ui)
 	ui.host = srv.Listener.Addr().String()
+	ui.port = srv.Listener.Addr().(*net.TCPAddr).Port
 	srv.Start()
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
